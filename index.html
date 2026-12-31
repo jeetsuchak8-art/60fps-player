@@ -2009,7 +2009,7 @@ function buildAudioDecoderCandidates(track){
     if(cp && cp.length > 0) candidates.push({ codec: "alac", sampleRate: sr, numberOfChannels: ch, description: cp });
   }
 
-  return { label: friendlyCodecName(id), codecId: id, isPcm: false, candidates };
+  return { label: friendlyCodecName(id), codecId: id, isPcm: false, candidates, sampleRate: sr, channels: ch };
 }
 
 async function probeVideoSupport(track){
@@ -2029,16 +2029,27 @@ async function probeVideoSupport(track){
 async function probeAudioSupport(track){
   const info = buildAudioDecoderCandidates(track);
   if(info.isPcm) return { supported: true, isPcm: true, info, config: info.pcmInfo };
-  if(typeof AudioDecoder === "undefined" || typeof EncodedAudioChunk === "undefined"){
-    return { supported: false, isPcm: false, noWebCodecs: true, info, config: null };
+  if(typeof AudioDecoder !== "undefined" && typeof EncodedAudioChunk !== "undefined"){
+    for(const cand of info.candidates){
+      try{
+        const res = await AudioDecoder.isConfigSupported(cand);
+        if(res && res.supported) return { supported: true, isPcm: false, info, config: res.config || cand };
+      }catch(e){ /* try next */ }
+    }
   }
-  for(const cand of info.candidates){
-    try{
-      const res = await AudioDecoder.isConfigSupported(cand);
-      if(res && res.supported) return { supported: true, isPcm: false, info, config: res.config || cand };
-    }catch(e){ /* try next */ }
+  /* No browser exposes AC-3/E-AC-3 via WebCodecs, so fall back to the
+     vendored WASM decoder (lazy-loaded worker, see MkvPlayer). */
+  if((info.codecId === "A_AC3" || info.codecId === "A_EAC3") && typeof Worker !== "undefined"){
+    return {
+      supported: true, isPcm: false, isWasmAc3: true, info,
+      config: {
+        codec: info.codecId === "A_AC3" ? "ac3" : "eac3",
+        sampleRate: info.sampleRate || 48000,
+        numberOfChannels: info.channels || 2
+      }
+    };
   }
-  return { supported: false, isPcm: false, info, config: null };
+  return { supported: false, isPcm: false, noWebCodecs: typeof AudioDecoder === "undefined", info, config: null };
 }
 
 /* Format audio track label for UI selector */
@@ -2242,6 +2253,45 @@ function sniffKeyframeInBitstream(data, codecId, codecPrivate){
   return false;
 }
 
+/* Convert a decoded chunk from the WASM AC-3/E-AC-3 worker
+   ({ pcmData, format, channels, sampleRate, sampleCount, pts }) to an
+   AudioBuffer, downmixing >2 channels to stereo (FFmpeg channel order:
+   FL FR FC LFE BL BR [SL SR]) so dialogue stays centred on any device. */
+function wasmChunkToAudioBuffer(chunk, ctx){
+  const chCount = chunk.channels, frames = chunk.sampleCount, sr = chunk.sampleRate;
+  if(!chCount || !frames || !sr) return null;
+  const fmt = chunk.format || "f32-planar";
+  const planar = fmt.endsWith("-planar");
+  const base = planar ? fmt.slice(0, -7) : fmt;
+  let src;
+  if(base === "f32") src = new Float32Array(chunk.pcmData);
+  else if(base === "s16"){ const t = new Int16Array(chunk.pcmData); src = new Float32Array(t.length); for(let i=0;i<t.length;i++) src[i]=t[i]/32768; }
+  else if(base === "s32"){ const t = new Int32Array(chunk.pcmData); src = new Float32Array(t.length); for(let i=0;i<t.length;i++) src[i]=t[i]/2147483648; }
+  else if(base === "u8"){ const t = new Uint8Array(chunk.pcmData); src = new Float32Array(t.length); for(let i=0;i<t.length;i++) src[i]=(t[i]-128)/128; }
+  else return null;
+  const chan = [];
+  for(let ch = 0; ch < chCount; ch++){
+    if(planar) chan.push(src.subarray(ch * frames, (ch + 1) * frames));
+    else{ const d = new Float32Array(frames); for(let i=0;i<frames;i++) d[i]=src[i*chCount+ch]; chan.push(d); }
+  }
+  if(chCount <= 2){
+    const ab = ctx.createBuffer(chCount, frames, sr);
+    for(let ch = 0; ch < chCount; ch++) ab.getChannelData(ch).set(chan[ch]);
+    return ab;
+  }
+  const ab = ctx.createBuffer(2, frames, sr);
+  const L = ab.getChannelData(0), R = ab.getChannelData(1);
+  const c707 = Math.SQRT1_2;
+  for(let i = 0; i < frames; i++){
+    let l = chan[0][i], r = chan[1][i];
+    if(chCount >= 3){ l += c707 * chan[2][i]; r += c707 * chan[2][i]; }        // centre
+    if(chCount >= 6){ l += 0.5 * chan[4][i]; r += 0.5 * chan[5][i]; }          // surrounds (skip LFE)
+    if(chCount >= 8){ l += 0.5 * chan[6][i]; r += 0.5 * chan[7][i]; }          // side surrounds
+    L[i] = l * 0.6; R[i] = r * 0.6;
+  }
+  return ab;
+}
+
 class MkvPlayer {
   constructor(file, existingDemuxer){
     this.file = file;
@@ -2256,6 +2306,8 @@ class MkvPlayer {
     this.audioTracksInfo = [];   // [{ track, probe }]
     this.activeAudio = null;     // { track, probe }
     this.audioDecoder = null;
+    this.wasmAudio = null;       // WASM AC-3/E-AC-3 worker state, when used
+    this.wasmAudioGen = 0;       // bumped on seek/switch/destroy to drop stale chunks
 
     this.subtitleTracks = [];
     this.activeSubTrackNum = 0;  // 0 = off
@@ -2395,7 +2447,27 @@ class MkvPlayer {
 
     /* Create decoders */
     this._initVideoDecoder();
-    if(this.activeAudio && !this.activeAudio.probe.isPcm) this._initAudioDecoder();
+    if(this.activeAudio && !this.activeAudio.probe.isPcm){
+      const initPromise = this._initAudioDecoder();
+      if(initPromise){
+        const ok = await initPromise;
+        if(this.destroyed) return;
+        if(!ok){
+          /* WASM decoder unavailable (e.g. offline single-file use):
+             prefer another decodable track, else play silently. */
+          const failed = this.activeAudio;
+          const alt = this.audioTracksInfo.find(x => x !== failed && x.probe.supported && !x.probe.isWasmAc3);
+          if(alt){
+            this.activeAudio = alt;
+            showWarn(`Could not load the AC-3/E-AC-3 decoder for track #${failed.track.trackNumber}. Switched to track #${alt.track.trackNumber} (${alt.probe.info.label}).`);
+            if(!alt.probe.isPcm) await this._initAudioDecoder();
+          }else{
+            this.activeAudio = null;
+            showWarn(`Audio codec not supported by this browser: ${failed.probe.info.label} (${failed.track.codecId}), and the fallback decoder could not be loaded. Video will still play without sound.`);
+          }
+        }
+      }
+    }
 
     /* Populate audio & subtitle selectors and status UI */
     this._updateTrackSelectorsUI();
@@ -2444,7 +2516,8 @@ class MkvPlayer {
       try{ if(this.audioDecoder.state !== "closed") this.audioDecoder.close(); }catch(e){}
       this.audioDecoder = null;
     }
-    if(!this.activeAudio || this.activeAudio.probe.isPcm) return;
+    if(!this.activeAudio || this.activeAudio.probe.isPcm) return null;
+    if(this.activeAudio.probe.isWasmAc3) return this._initWasmAudioDecoder();
     this.audioDecoder = new AudioDecoder({
       output: ad => this._onAudioData(ad),
       error: err => {
@@ -2461,6 +2534,127 @@ class MkvPlayer {
       }
     });
     this.audioDecoder.configure(this.activeAudio.probe.config);
+    return null;
+  }
+
+  /* ---- WASM AC-3/E-AC-3 decoder (vendored @mediabunny/ac3 worker) ----
+     Lazy-loaded only for AC3/EAC3 tracks. Protocol: postMessage
+     { id, command } -> { id, success, data }; decode takes a packet
+     ArrayBuffer + timestamp in samples, returns PCM chunks. */
+  async _initWasmAudioDecoder(){
+    const cfg = this.activeAudio.probe.config;
+    this._closeWasmAudioCtx();
+    const gen = ++this.wasmAudioGen;
+    try{
+      if(!this.wasmAudio || this.wasmAudio.failed){
+        const worker = new Worker(new URL("vendor/mediabunny-ac3.worker.js?v=1.66.8", document.baseURI));
+        const wa = {
+          worker, ctx: null, codec: cfg.codec, sampleRate: cfg.sampleRate || 48000,
+          pending: new Map(), nextId: 0, chain: Promise.resolve(), inFlight: 0, failed: false,
+          send: null
+        };
+        wa.send = (command, transfer) => new Promise((resolve, reject) => {
+          const id = wa.nextId++;
+          wa.pending.set(id, { resolve, reject });
+          try{ worker.postMessage({ id, command }, transfer || []); }
+          catch(e){ wa.pending.delete(id); reject(e); }
+        });
+        worker.addEventListener("message", ev => {
+          const d = ev.data || {};
+          const p = wa.pending.get(d.id);
+          if(!p) return;
+          wa.pending.delete(d.id);
+          if(d.success) p.resolve(d.data); else p.reject(d.error instanceof Error ? d.error : new Error(String(d.error || "AC-3 decoder error")));
+        });
+        worker.addEventListener("error", ev => {
+          wa.failed = true;
+          const err = new Error(ev.message || "AC-3 decoder worker failed to load");
+          for(const p of wa.pending.values()) p.reject(err);
+          wa.pending.clear();
+        });
+        this.wasmAudio = wa;
+      }
+      const wa = this.wasmAudio;
+      wa.codec = cfg.codec;
+      wa.sampleRate = cfg.sampleRate || 48000;
+      const init = await Promise.race([
+        wa.send({ type: "init-decoder", data: { codec: cfg.codec } }),
+        new Promise((_, reject) => setTimeout(() => reject(new Error("AC-3 decoder load timed out")), 15000))
+      ]);
+      if(this.destroyed || gen !== this.wasmAudioGen){ 
+        try{ wa.send({ type: "close-decoder", data: { ctx: init.ctx } }).catch(()=>{}); }catch(e){}
+        return false;
+      }
+      wa.ctx = init.ctx;
+      return true;
+    }catch(err){
+      console.warn("WASM AC-3 decoder init failed:", err);
+      if(this.wasmAudio) this.wasmAudio.failed = true;
+      return false;
+    }
+  }
+
+  _closeWasmAudioCtx(){
+    const wa = this.wasmAudio;
+    if(wa && wa.ctx !== null){
+      const ctx = wa.ctx;
+      wa.ctx = null;
+      wa.chain = wa.chain.then(() => wa.send({ type: "close-decoder", data: { ctx } })).then(()=>{}, ()=>{});
+    }
+  }
+
+  _resetWasmAudio(){
+    /* Seek/track change: drop in-flight results, flush+reset decoder.
+       The flush is queued on the same chain, so it runs before any
+       packet submitted after the seek. */
+    this.wasmAudioGen++;
+    const wa = this.wasmAudio;
+    if(wa && wa.ctx !== null && !wa.failed){
+      const ctx = wa.ctx;
+      wa.chain = wa.chain.then(() => wa.send({ type: "flush-decoder", data: { ctx } })).then(()=>{}, ()=>{});
+    }
+  }
+
+  _decodeWasmAudioPacket(pkt){
+    const wa = this.wasmAudio;
+    if(!wa || wa.failed || wa.ctx === null) return;
+    const gen = this.wasmAudioGen;
+    const ctx = wa.ctx;
+    const data = pkt.data.slice().buffer;
+    const pts = pkt.pts;
+    wa.inFlight++;
+    wa.chain = wa.chain.then(async () => {
+      if(this.destroyed || gen !== this.wasmAudioGen) return;
+      const res = await wa.send(
+        { type: "decode", data: { ctx, encodedData: data, timestamp: Math.round(pts * wa.sampleRate) } },
+        [data]
+      );
+      if(this.destroyed || gen !== this.wasmAudioGen) return;
+      this._emitWasmAudioChunks(res.chunks, pts);
+    }).catch(err => {
+      if(this.destroyed || gen !== this.wasmAudioGen) return;
+      console.warn("WASM AC-3 decode error:", err);
+      const failed = this.activeAudio;
+      wa.failed = true;
+      this.activeAudio = null;
+      if(failed) showWarn(`Audio decoding failed for ${failed.probe.info.label} (${failed.track.codecId}) — continuing video playback without audio.`);
+      this._updateStatusLine();
+      this._updateTrackSelectorsUI();
+    }).finally(() => { wa.inFlight--; });
+  }
+
+  _emitWasmAudioChunks(chunks, fallbackPts){
+    if(!this.audioCtx || !chunks) return;
+    for(const chunk of chunks){
+      const time = (chunk.pts !== null && chunk.pts !== undefined && chunk.sampleRate)
+        ? chunk.pts / chunk.sampleRate : fallbackPts;
+      const dur = chunk.sampleRate ? chunk.sampleCount / chunk.sampleRate : 0;
+      if(this.seekTarget >= 0 && time + dur < this.seekTarget - 0.02) continue;
+      try{
+        const ab = wasmChunkToAudioBuffer(chunk, this.audioCtx);
+        if(ab) this._pushAudioBuffer(ab, time, ab.duration);
+      }catch(e){ console.warn("WASM audio conversion error:", e); }
+    }
   }
 
   _onVideoFrame(vf){
@@ -2575,7 +2769,8 @@ class MkvPlayer {
     const vQueued = this.decodedVideoQueue.length + (this.videoDecoder && this.videoDecoder.state === "configured" ? this.videoDecoder.decodeQueueSize : 0);
     const needVideo = vQueued < 7;
     const needAudio = !!this.activeAudio && this._pendingAudioDuration() < 0.7 &&
-      (!this.audioDecoder || this.audioDecoder.decodeQueueSize < 12);
+      (!this.audioDecoder || this.audioDecoder.decodeQueueSize < 12) &&
+      (!this.wasmAudio || this.wasmAudio.inFlight < 12);
     if(!needVideo && !needAudio) return;
 
     this.pumping = true;
@@ -2587,7 +2782,8 @@ class MkvPlayer {
     let steps = 0;
     while(!this.destroyed && this.seekSerial === serial && !this.eofDemux && !this.seekingActive && steps++ < 40){
       const vDecodeQ = (this.videoDecoder && this.videoDecoder.state === "configured") ? this.videoDecoder.decodeQueueSize : 0;
-      const aDecodeQ = (this.audioDecoder && this.audioDecoder.state === "configured") ? this.audioDecoder.decodeQueueSize : 0;
+      const aDecodeQ = ((this.audioDecoder && this.audioDecoder.state === "configured") ? this.audioDecoder.decodeQueueSize : 0) +
+        (this.wasmAudio ? this.wasmAudio.inFlight : 0);
       /* Strict backpressure so iOS/Safari VideoFrame pool never exhausts */
       if(this.decodedVideoQueue.length >= 4 || vDecodeQ >= 6) break;
       if(this.activeAudio && aDecodeQ >= 16 && this.decodedVideoQueue.length >= 2) break;
@@ -2641,6 +2837,8 @@ class MkvPlayer {
             this._pushAudioBuffer(ab, pkt.pts, ab.duration);
           }
         }
+      }else if(this.activeAudio.probe.isWasmAc3){
+        this._decodeWasmAudioPacket(pkt);
       }else if(this.audioDecoder && this.audioDecoder.state === "configured"){
         try{
           const chunk = new EncodedAudioChunk({
@@ -2682,6 +2880,15 @@ class MkvPlayer {
     }catch(e){}
     try{
       if(this.audioDecoder && this.audioDecoder.state === "configured") await this.audioDecoder.flush();
+    }catch(e){}
+    try{
+      const wa = this.wasmAudio;
+      if(wa && wa.ctx !== null && !wa.failed && this.activeAudio && this.activeAudio.probe.isWasmAc3){
+        const gen = this.wasmAudioGen, ctx = wa.ctx;
+        await wa.chain;
+        const res = await wa.send({ type: "flush-decoder", data: { ctx } });
+        if(!this.destroyed && gen === this.wasmAudioGen) this._emitWasmAudioChunks(res.chunks, S.duration || 0);
+      }
     }catch(e){}
   }
 
@@ -2814,7 +3021,9 @@ class MkvPlayer {
     }catch(e){
       this._initVideoDecoder();
     }
-    if(this.activeAudio && !this.activeAudio.probe.isPcm){
+    if(this.activeAudio && this.activeAudio.probe.isWasmAc3){
+      this._resetWasmAudio();
+    }else if(this.activeAudio && !this.activeAudio.probe.isPcm){
       try{
         if(this.audioDecoder && this.audioDecoder.state !== "closed"){
           this.audioDecoder.reset();
@@ -2889,9 +3098,20 @@ class MkvPlayer {
       try{ if(this.audioDecoder.state !== "closed") this.audioDecoder.close(); }catch(e){}
       this.audioDecoder = null;
     }
+    this._resetWasmAudio();
     this.activeAudio = found;
-    if(!found.probe.isPcm) this._initAudioDecoder();
+    if(!found.probe.isPcm){
+      const initPromise = this._initAudioDecoder();
+      if(initPromise){
+        const ok = await initPromise;
+        if(!ok && !this.destroyed){
+          this.activeAudio = null;
+          showWarn(`Could not load the AC-3/E-AC-3 decoder for track #${found.track.trackNumber} (${found.probe.info.label}). Video will still play without sound.`);
+        }
+      }
+    }
     this._updateStatusLine();
+    this._updateTrackSelectorsUI();
     /* Seek slightly to current timestamp so audio resyncs cleanly from the new track */
     await this.seek(this.getClockTime());
   }
@@ -3088,7 +3308,9 @@ class MkvPlayer {
     if(this.activeAudio){
       const a = this.activeAudio;
       const ch = a.track.audio && a.track.audio.channels ? ` ${a.track.audio.channels}ch` : "";
-      const codecStr = a.probe.isPcm ? "PCM" : (a.probe.config ? a.probe.config.codec : a.track.codecId);
+      const codecStr = a.probe.isPcm ? "PCM"
+        : a.probe.isWasmAc3 ? `${a.probe.config.codec} · WASM decoder`
+        : (a.probe.config ? a.probe.config.codec : a.track.codecId);
       parts.push({ label: "Audio", value: `${a.probe.info.label} (${codecStr}${ch})` });
     }else if(this.audioTracksInfo.length > 0){
       const unsupported = this.audioTracksInfo.map(x => x.probe.info.label).join(", ");
@@ -3120,6 +3342,11 @@ class MkvPlayer {
     if(this.audioDecoder){
       try{ if(this.audioDecoder.state !== "closed") this.audioDecoder.close(); }catch(e){}
       this.audioDecoder = null;
+    }
+    this.wasmAudioGen++;
+    if(this.wasmAudio){
+      try{ this.wasmAudio.worker.terminate(); }catch(e){}
+      this.wasmAudio = null;
     }
     if(this.audioCtx){
       try{ this.audioCtx.close(); }catch(e){}
@@ -3204,12 +3431,22 @@ function drawTestFrame(idx){
 
 /* ---------------- Audio delay for lip-sync (native <video> mode) ---------------- */
 let audioCtx=null, delayNode=null, gainNode=null, audioGraphOk=false;
-function setupAudio(){
+/* Routing the <video> through WebAudio is irreversible, and on iOS a
+   suspended/interrupted AudioContext can freeze the media clock entirely
+   (picture loads, seek works, playback never advances). So only build the
+   graph once the context is actually running; until then the element plays
+   natively (no lip-sync delay, but it plays). Retried on each play press,
+   which is a user gesture and can resume the context. */
+async function setupAudio(){
   if(audioGraphOk || S.mode!=="video") return;
   try{
     const AC=window.AudioContext||window.webkitAudioContext;
     if(!AC) return;
-    audioCtx=new AC();
+    if(!audioCtx) audioCtx=new AC();
+    if(audioCtx.state!=="running"){
+      try{ await audioCtx.resume(); }catch(e){}
+    }
+    if(audioCtx.state!=="running" || audioGraphOk || S.mode!=="video") return;
     const src=audioCtx.createMediaElementSource(video);
     delayNode=audioCtx.createDelay(1.0);
     gainNode=audioCtx.createGain();
@@ -3339,11 +3576,17 @@ function playPlayback(){
   clearError();
   S.outFrames=0; S.outWindowStart=performance.now(); S.lastP=null;
   if(S.mode==="video"){
-    setupAudio();
-    if(audioCtx && audioCtx.state==="suspended") audioCtx.resume();
     if(video.ended) video.currentTime=0;
-    const pr=video.play();
-    if(pr) pr.catch(()=>{});
+    const startNative=()=>{
+      if(S.mode!=="video") return;
+      const pr=video.play();
+      if(pr) pr.catch(()=>{ if(S.mode==="video" && video.paused){ S.playing=false; setPlayingUI(); } });
+    };
+    /* Start playback first (autoplay policy may still block it), then try
+       to attach the delay graph; if the graph attached while paused,
+       retry play so a user-gesture press always starts the element. */
+    startNative();
+    setupAudio().then(()=>{ if(S.mode==="video" && video.paused && !video.ended) startNative(); });
   }else if(S.mode==="mkv"){
     if(mkvPlayer) mkvPlayer.play();
   }else{
