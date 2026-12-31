@@ -1,0 +1,42 @@
+name: Build unsigned PhoneDive IPA
+
+# Builds an UNSIGNED PhoneDive IPA from upstream tamtom/phonedive
+# (GPL-3.0, created by Omar Altamimi — https://github.com/tamtom/phonedive)
+# for personal sideload signing (e.g. FlareStore with your own certificate).
+# All build logic lives in phonedive-build.sh so it can be iterated
+# without editing this workflow file.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [phonedive-ipa]
+    paths:
+      - ".github/workflows/phonedive-ipa.yml"
+      - "phonedive-build.sh"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: xcode-27
+    timeout-minutes: 120
+    steps:
+      - name: Checkout builder branch
+        uses: actions/checkout@v4
+
+      - name: Build unsigned PhoneDive IPA
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash phonedive-build.sh
+
+      - name: Upload workflow artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: PhoneDive-unsigned-ipa
+          path: |
+            PhoneDive-unsigned.ipa
+            PhoneDive-unsigned.ipa.sha256
+            build-info.txt
+          if-no-files-found: warn
