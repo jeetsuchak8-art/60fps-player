@@ -45,6 +45,18 @@
   .stage canvas.gl{ position:absolute; inset:0; width:100%; height:100%; display:block; }
   video.hidden-video{ position:absolute; width:2px; height:2px; opacity:0; pointer-events:none; left:0; top:0; }
 
+  .sub-overlay{
+    position:absolute; left:6%; right:6%; bottom:5%; z-index:3; pointer-events:none;
+    display:flex; justify-content:center; text-align:center;
+  }
+  .sub-overlay[hidden]{ display:none; }
+  .sub-overlay span{
+    display:inline-block; max-width:100%; padding:5px 12px; border-radius:8px;
+    background:rgba(5,7,10,.74); color:#fff; font-size:clamp(14px,2.2vw,22px);
+    line-height:1.35; font-weight:600; white-space:pre-line;
+    text-shadow:0 1px 3px rgba(0,0,0,.9);
+  }
+
   .overlay{
     position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center;
     gap:14px; text-align:center; padding:24px; z-index:5;
@@ -87,6 +99,12 @@
   }
   .error-banner.show{ display:block; }
 
+  .warn-banner{
+    display:none; margin:0; padding:10px 16px; font-size:13.5px; line-height:1.5;
+    background:#261d0b; color:#fde68a; border-top:1px solid #4a3611;
+  }
+  .warn-banner.show{ display:block; }
+
   .transport{
     display:flex; align-items:center; gap:10px; padding:10px 14px 4px; flex-wrap:wrap;
   }
@@ -121,7 +139,7 @@
   select{
     appearance:none; -webkit-appearance:none; background:var(--panel2); color:var(--text);
     border:1px solid var(--line); border-radius:10px; min-height:40px; padding:0 30px 0 11px;
-    font-size:14px; font-weight:600; font-family:inherit; cursor:pointer;
+    font-size:14px; font-weight:600; font-family:inherit; cursor:pointer; max-width:240px;
     background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' stroke='%2398a2b5' stroke-width='1.8' fill='none' stroke-linecap='round'/%3E%3C/svg%3E");
     background-repeat:no-repeat; background-position:right 11px center;
   }
@@ -169,6 +187,21 @@
   .chip.live .dot{ background:var(--teal); }
   .now-playing{ margin:14px 2px 0; font-size:13.5px; color:var(--muted); word-break:break-all; }
   .now-playing b{ color:var(--text); }
+  .media-status{
+    margin:6px 2px 0; font-size:12.5px; color:var(--muted); line-height:1.55;
+    display:flex; flex-wrap:wrap; align-items:center; gap:6px 10px;
+  }
+  .media-status[hidden]{ display:none; }
+  .media-status .path-badge{
+    display:inline-flex; align-items:center; gap:6px; padding:3px 9px; border-radius:999px;
+    background:rgba(45,212,191,.12); border:1px solid rgba(45,212,191,.35);
+    color:var(--teal); font-weight:700; font-size:11.5px; letter-spacing:.01em;
+  }
+  .media-status .path-badge.native{
+    background:rgba(255,178,36,.12); border-color:rgba(255,178,36,.35); color:var(--accent);
+  }
+  .media-status .meta-detail{ color:var(--muted); }
+  .media-status .meta-detail b{ color:var(--text); font-weight:600; }
 
   .notes{
     margin:22px 0 8px; background:var(--panel); border:1px solid var(--line);
@@ -221,6 +254,7 @@
     <div class="stage" id="stage">
       <canvas class="gl" id="glCanvas" aria-label="Interpolated video output"></canvas>
       <video class="hidden-video" id="video" playsinline preload="auto"></video>
+      <div class="sub-overlay" id="subOverlay" hidden><span id="subText"></span></div>
       <div class="split-handle" id="splitHandle"></div>
       <div class="split-label" id="splitLabelL">ORIGINAL</div>
       <div class="split-label right" id="splitLabelR">SMOOTH</div>
@@ -229,8 +263,8 @@
           <rect x="2.5" y="5" width="19" height="14" rx="3"/><path d="M10 9.5v5l4.5-2.5z" fill="currentColor" stroke="none"/>
         </svg>
         <h2 id="overlayTitle">Drop a video here</h2>
-        <p id="overlayText">MP4 or WebM work best. Or paste a copied video file anywhere on this page.
-           Playback is delayed by a frame or two so the interpolator can see the next frame — audio is delayed to match.</p>
+        <p id="overlayText">MP4, WebM, and MKV files work — including built-in offline Matroska demuxing for Safari/iPhone.
+           Or paste a copied video file anywhere on this page. Audio is delayed slightly to stay in lip-sync with interpolation.</p>
         <div class="row">
           <button class="btn primary" id="openBtn" type="button">
             <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16V4m0 0 4 4m-4-4L8 8"/><path d="M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/></svg>
@@ -245,6 +279,7 @@
     </div>
 
     <p class="error-banner" id="errorBanner" role="alert"></p>
+    <p class="warn-banner" id="warnBanner" role="status"></p>
 
     <div class="transport">
       <button class="icon-btn" id="playBtn" type="button" aria-label="Play or pause">
@@ -306,10 +341,17 @@
         <span class="switch"><input type="checkbox" id="loopToggle" /><span class="track"></span></span>
         Loop
       </label>
+      <label class="setting" id="audioTrackSetting" hidden>Audio
+        <select id="audioTrackSel" aria-label="Audio track"></select>
+      </label>
+      <label class="setting" id="subTrackSetting" hidden>Subtitles
+        <select id="subTrackSel" aria-label="Subtitle track"></select>
+      </label>
     </div>
   </div>
 
   <p class="now-playing" id="nowPlaying" hidden></p>
+  <p class="media-status" id="mediaStatus" hidden></p>
 
   <div class="stats" aria-label="Playback statistics">
     <span class="chip" id="chipSource"><span class="dot"></span>Source <b>—</b></span>
@@ -342,8 +384,12 @@
       <li><b>How it works:</b> each decoded frame is held back by about 1.5 frame intervals. A GPU block-matching pass
           estimates motion between consecutive frames, then a warp shader draws the in-between frames at your display's
           refresh rate. Audio is delayed by the same amount so lip-sync holds. Scene cuts are detected and never morphed across.</li>
-      <li><b>Codecs:</b> your browser must be able to decode the file. MP4 (H.264) and WebM are safest; some MKV and
-          HEVC files won't play. Chrome or Edge give the best results. If a file fails, converting it to MP4/H.264 fixes it.</li>
+      <li><b>Codecs &amp; MKV support:</b> MP4, WebM, and <b>MKV (Matroska)</b> are supported. Native browser playback is
+          tried first; when a browser can't demux MKV (such as Safari on iPhone/iPad), the player automatically switches to its
+          built-in offline Matroska demuxer + WebCodecs decoder. <b>HEVC (H.265)</b> still requires a device/OS hardware decoder
+          (usually available on modern Apple devices and recent desktop GPUs, but not all browser builds), and surround formats
+          like <b>DTS</b> and <b>TrueHD</b> (and often AC-3/E-AC-3) usually cannot decode in browsers — video will still play
+          and another supported audio track will be selected automatically if available.</li>
       <li><b>Artifacts:</b> invented frames are a guess. Fast motion, rain, scrolling text and objects crossing each
           other can warp or halo. If movies look like a soap opera, drop <b>Strength</b> to 50–70%, or use Compare → Split to see exactly what changed.</li>
       <li><b>Performance:</b> if output fps won't hold your target, switch Quality to Performance — motion is estimated
@@ -358,15 +404,16 @@
     <button class="link-btn" id="downloadBtn2" type="button">Download this page as one HTML file</button>
   </footer>
 
-  <input type="file" id="fileInput" accept="video/*,.mkv,.m4v,.mov,.webm,.mp4" hidden />
+  <input type="file" id="fileInput" accept="video/*,.mkv,.mka,.m4v,.mov,.webm,.mp4,video/x-matroska,audio/x-matroska" hidden />
 </div>
 <script>
 "use strict";
 /* ============================================================
    60fps Video Player — real-time motion interpolation (WebGL2)
-   Pipeline: decode -> hold ~1.5 frames -> GPU block-matching
-   motion estimation (coarse-to-fine) -> flow smoothing ->
-   warp prev/curr to the presentation instant at display rate.
+   Pipeline: decode (native <video> or built-in MKV demuxer +
+   WebCodecs) -> hold ~1.5 frames -> GPU block-matching motion
+   estimation (coarse-to-fine) -> flow smoothing -> warp
+   prev/curr to the presentation instant at display rate.
    Everything runs locally; the file never leaves the device.
    ============================================================ */
 const $ = id => document.getElementById(id);
@@ -381,7 +428,7 @@ const QUALITY = {
 const TEST_W=960, TEST_H=540, TEST_FPS=24, TEST_LEN=12;
 
 const S = {
-  mode:"none",            // none | video | test
+  mode:"none",            // none | video | mkv | test
   playing:false, rate:1, duration:0, fileName:"",
   sourceW:1280, sourceH:720,
   procW:1280, procH:720, flowW:160, flowH:90, radius:28, flowDiv:8,
@@ -392,13 +439,43 @@ const S = {
   testAbs:0, testNextIdx:0,
   volume:0.9, muted:false,
   outFrames:0, outFps:0, outWindowStart:performance.now(),
-  imgRect:{x:0,y:0,w:0,h:0}, glOk:false, blobUrl:null, seeking:false
+  imgRect:{x:0,y:0,w:0,h:0}, glOk:false, blobUrl:null, seeking:false,
+  lastP:null
 };
 
 /* ---------------- WebGL2 setup ---------------- */
 const gl = canvas.getContext("webgl2",{alpha:false, antialias:false, depth:false, stencil:false, powerPreference:"high-performance"});
 function showError(msg){ const b=$("errorBanner"); b.textContent=msg; b.classList.add("show"); }
 function clearError(){ $("errorBanner").classList.remove("show"); }
+function showWarn(msg){ const b=$("warnBanner"); b.textContent=msg; b.classList.add("show"); }
+function clearWarn(){ $("warnBanner").classList.remove("show"); }
+function setMediaStatus(pathText, isNative, detailParts){
+  const el=$("mediaStatus");
+  el.textContent="";
+  if(!pathText){ el.hidden=true; return; }
+  const badge=document.createElement("span");
+  badge.className="path-badge"+(isNative?" native":"");
+  badge.textContent=pathText;
+  el.appendChild(badge);
+  if(detailParts && detailParts.length){
+    for(const part of detailParts){
+      if(!part) continue;
+      const span=document.createElement("span");
+      span.className="meta-detail";
+      if(typeof part==="string"){
+        span.textContent=part;
+      }else{
+        const b=document.createElement("b");
+        b.textContent=part.label+": ";
+        span.appendChild(b);
+        span.appendChild(document.createTextNode(part.value));
+      }
+      el.appendChild(span);
+    }
+  }
+  el.hidden=false;
+}
+function clearMediaStatus(){ const el=$("mediaStatus"); el.textContent=""; el.hidden=true; }
 
 const VERT = `#version 300 es
 out vec2 vUv;
@@ -408,21 +485,13 @@ void main(){
   gl_Position = vec4(p*2.0-1.0, 0.0, 1.0);
 }`;
 
-/* Block-matching motion estimation.
-   For each flow texel (a point p in the CURRENT frame) find the offset
-   where the PREVIOUS frame best matches: prev(p+offset) ~= curr(p).
-   The stored flow is therefore the backward vector curr -> prev, so the
-   warp samples prev at uv + flow*t and curr at uv - flow*(1-t).
-   Coarse-to-fine: step radius/5 over +-5, then half-step +-2, then 1px +-3.
-   Patch error = centre + cross taps on luminance, small penalty for
-   larger motion. RG = flow encoded around 0.5, B = confidence. */
 const FLOW_FRAG = `#version 300 es
 precision highp float;
 in vec2 vUv; out vec4 frag;
 uniform sampler2D uPrev; uniform sampler2D uCurr;
 uniform vec2 uTexel; uniform float uRadius;
 float luma(vec3 c){ return dot(c, vec3(0.299,0.587,0.114)); }
-float c0,c1,c2,c3,c4;  // current-frame patch taps, sampled once per texel
+float c0,c1,c2,c3,c4;
 float patchErr(vec2 p, vec2 offPx){
   vec2 q = p + offPx*uTexel;
   if(q.x<0.004||q.x>0.996||q.y<0.004||q.y>0.996) return 2.0;
@@ -476,7 +545,6 @@ void main(){
   frag = vec4(acc/wsum+0.5, cacc/wsum, 1.0);
 }`;
 
-/* Warp + composite. uMode: 0 smooth, 1 original(held prev), 2 split, 3 single frame. */
 const WARP_FRAG = `#version 300 es
 precision highp float;
 in vec2 vUv; out vec4 frag;
@@ -487,16 +555,16 @@ uniform int uMode; uniform bool uInterp; uniform bool uCut; uniform bool uHasFlo
 vec3 smoothFrame(vec2 uv){
   vec3 a = texture(uPrev,uv).rgb;
   vec3 b = texture(uCurr,uv).rgb;
-  if(uCut) return (uT<0.5) ? a : b;      // never morph across a scene cut
-  if(!uInterp || !uHasFlow) return a;    // held original frame
-  float t = uT*uStrength;                // strength scales how far we travel
+  if(uCut) return (uT<0.5) ? a : b;
+  if(!uInterp || !uHasFlow) return a;
+  float t = uT*uStrength;
   vec4 f = texture(uFlow,uv);
-  vec2 flow = (f.rg-0.5)*2.0*(uRadius*1.5)*uTexel;  // backward vector, uv units
+  vec2 flow = (f.rg-0.5)*2.0*(uRadius*1.5)*uTexel;
   vec3 warpedPrev = texture(uPrev, uv + flow*t).rgb;
   vec3 warpedCurr = texture(uCurr, uv - flow*(1.0-t)).rgb;
   vec3 warped = mix(warpedPrev, warpedCurr, t);
   vec3 crossfade = mix(a,b,t);
-  float k = smoothstep(0.04,0.55,f.b);   // low confidence -> fall back to blend
+  float k = smoothstep(0.04,0.55,f.b);
   return mix(crossfade, warped, k);
 }
 void main(){
@@ -593,6 +661,12 @@ function detectCut(source){
   }catch(err){ prevTiny=null; return false; }
 }
 
+/* Scaling/compatibility canvas for VideoFrame uploads when resizing or when
+   a browser's WebGL2 texImage2D rejects VideoFrame directly. */
+const vfUploadCanvas=document.createElement("canvas");
+const vfUploadCtx=vfUploadCanvas.getContext("2d");
+let vfForceCanvasUpload=false;
+
 function computeFlow(prev,curr){
   const flowObj=acquire(flowPool);
   if(!flowObj){ curr.flow=null; return; }
@@ -617,11 +691,11 @@ function computeFlow(prev,curr){
 }
 
 function captureFrame(source,time,synthetic){
-  if(!S.glOk) return;
+  if(!S.glOk) return false;
   const last=S.entries[S.entries.length-1];
   if(last){
     if(time<last.time-0.5) clearQueue();                 // loop / jump back
-    else if(time-last.time<0.002) return;                // duplicate frame
+    else if(time-last.time<0.002) return false;          // duplicate frame
   }
   const prev=S.entries[S.entries.length-1]||null;
   if(prev && !synthetic && !prev.synthetic){
@@ -634,23 +708,2428 @@ function captureFrame(source,time,synthetic){
     }
   }
   const frameObj=acquire(framePool);
-  if(!frameObj) return;
+  if(!frameObj) return false;
+  const isVF=(typeof VideoFrame!=="undefined") && (source instanceof VideoFrame);
+  let cutSource=source;
   try{
     gl.bindTexture(gl.TEXTURE_2D,frameObj.tex);
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL,true);
-    gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,S.procW,S.procH,0,gl.RGBA,gl.UNSIGNED_BYTE,source);
+    if(isVF){
+      const fw=source.displayWidth||source.codedWidth||S.procW;
+      const fh=source.displayHeight||source.codedHeight||S.procH;
+      const needCanvas=vfForceCanvasUpload || fw!==S.procW || fh!==S.procH;
+      if(!needCanvas){
+        try{
+          gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,S.procW,S.procH,0,gl.RGBA,gl.UNSIGNED_BYTE,source);
+        }catch(vfErr){
+          vfForceCanvasUpload=true;
+          if(vfUploadCanvas.width!==S.procW||vfUploadCanvas.height!==S.procH){
+            vfUploadCanvas.width=S.procW; vfUploadCanvas.height=S.procH;
+          }
+          vfUploadCtx.drawImage(source,0,0,S.procW,S.procH);
+          gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,S.procW,S.procH,0,gl.RGBA,gl.UNSIGNED_BYTE,vfUploadCanvas);
+          cutSource=vfUploadCanvas;
+        }
+      }else{
+        if(vfUploadCanvas.width!==S.procW||vfUploadCanvas.height!==S.procH){
+          vfUploadCanvas.width=S.procW; vfUploadCanvas.height=S.procH;
+        }
+        vfUploadCtx.drawImage(source,0,0,S.procW,S.procH);
+        gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,S.procW,S.procH,0,gl.RGBA,gl.UNSIGNED_BYTE,vfUploadCanvas);
+        cutSource=vfUploadCanvas;
+      }
+    }else{
+      gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,S.procW,S.procH,0,gl.RGBA,gl.UNSIGNED_BYTE,source);
+    }
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL,false);
   }catch(err){
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL,false);
     frameObj.inUse=false;
-    showError("The GPU couldn't read this video's pixels. For a URL, the server must send CORS headers; for a local file, try converting it to MP4 (H.264) or WebM.");
-    pausePlayback();
-    return;
+    if(S.mode==="video"){
+      showError("The GPU couldn't read this video's pixels. For a URL, the server must send CORS headers; for a local file, try converting it to MP4 (H.264) or WebM.");
+      pausePlayback();
+    }
+    return false;
   }
   const entry={time, frame:frameObj, flow:null, cut:false, synthetic:!!synthetic};
-  entry.cut = prev ? detectCut(source) : (detectCut(source), false);
+  entry.cut = prev ? detectCut(cutSource) : (detectCut(cutSource), false);
   if(prev && !entry.cut) computeFlow(prev,entry);
   S.entries.push(entry);
   while(S.entries.length>7) releaseEntry(S.entries.shift());
+  return true;
+}
+</script>
+<script>
+"use strict";
+/* ============================================================
+   Built-in Offline Matroska (MKV/MKA/WebM) EBML Demuxer
+   Chunked via File.slice() — never loads multi-GB files into RAM.
+   Supports: Segment, SeekHead, Info, Tracks, Cues, Clusters,
+   SimpleBlock, BlockGroup (ReferenceBlock/BlockDuration),
+   Xiph/Fixed/EBML lacing, Header Stripping, unknown-size elements.
+   ============================================================ */
+const EBML_ID = {
+  EBML: 0x1A45DFA3,
+  DOC_TYPE: 0x4282,
+  DOC_TYPE_VER: 0x4287,
+  SEGMENT: 0x18538067,
+  SEEK_HEAD: 0x114D9B74,
+  SEEK: 0x4DBB,
+  SEEK_ID: 0x53AB,
+  SEEK_POSITION: 0x53AC,
+  VOID: 0xEC,
+  CRC32: 0xBF,
+  INFO: 0x1549A966,
+  TIMESTAMP_SCALE: 0x2AD7B1,
+  DURATION: 0x4489,
+  TITLE: 0x7BA9,
+  TRACKS: 0x1654AE6B,
+  TRACK_ENTRY: 0xAE,
+  TRACK_NUMBER: 0xD7,
+  TRACK_UID: 0x73C5,
+  TRACK_TYPE: 0x83,
+  FLAG_ENABLED: 0xB9,
+  FLAG_DEFAULT: 0x88,
+  FLAG_FORCED: 0x55AA,
+  DEFAULT_DURATION: 0x23E383,
+  NAME: 0x536E,
+  LANGUAGE: 0x22B59C,
+  LANGUAGE_BCP47: 0x22B59D,
+  CODEC_ID: 0x86,
+  CODEC_PRIVATE: 0x63A2,
+  CODEC_DELAY: 0x56AA,
+  SEEK_PRE_ROLL: 0x56BB,
+  CONTENT_ENCODINGS: 0x6D80,
+  CONTENT_ENCODING: 0x6240,
+  CONTENT_COMPRESSION: 0x5034,
+  CONTENT_COMP_ALGO: 0x4254,
+  CONTENT_COMP_SETTINGS: 0x4255,
+  VIDEO: 0xE0,
+  PIXEL_WIDTH: 0xB0,
+  PIXEL_HEIGHT: 0xBA,
+  DISPLAY_WIDTH: 0x54B0,
+  DISPLAY_HEIGHT: 0x54BA,
+  DISPLAY_UNIT: 0x54B2,
+  COLOUR: 0x55B0,
+  MATRIX_COEFF: 0x55B1,
+  BITS_PER_CHANNEL: 0x55B2,
+  RANGE: 0x55B9,
+  TRANSFER_CHAR: 0x55BA,
+  PRIMARIES: 0x55BB,
+  AUDIO: 0xE1,
+  SAMPLING_FREQ: 0xB5,
+  OUTPUT_SAMPLING_FREQ: 0x78B5,
+  CHANNELS: 0x9F,
+  BIT_DEPTH: 0x6264,
+  CUES: 0x1C53BB6B,
+  CUE_POINT: 0xBB,
+  CUE_TIME: 0xB3,
+  CUE_TRACK_POSITIONS: 0xB7,
+  CUE_TRACK: 0xF7,
+  CUE_CLUSTER_POSITION: 0xF1,
+  CUE_RELATIVE_POSITION: 0xF0,
+  CLUSTER: 0x1F43B675,
+  CLUSTER_TIMESTAMP: 0xE7,
+  SIMPLE_BLOCK: 0xA3,
+  BLOCK_GROUP: 0xA0,
+  BLOCK: 0xA1,
+  BLOCK_DURATION: 0x9B,
+  REFERENCE_BLOCK: 0xFB,
+  DISCARD_PADDING: 0x75A2,
+  CHAPTERS: 0x1043A770,
+  ATTACHMENTS: 0x1941A469,
+  TAGS: 0x1254C367
+};
+
+const SEGMENT_TOP_IDS = new Set([
+  EBML_ID.EBML, EBML_ID.SEEK_HEAD, EBML_ID.INFO, EBML_ID.TRACKS,
+  EBML_ID.CLUSTER, EBML_ID.CUES, EBML_ID.CHAPTERS, EBML_ID.ATTACHMENTS, EBML_ID.TAGS
+]);
+
+const MAX_BLOCK_BYTES = 64 * 1024 * 1024; // 64 MB guard against malformed sizes
+const UTF8_DECODER = new TextDecoder("utf-8", { fatal: false });
+
+class FileChunkReader {
+  constructor(file, chunkSize = 1024 * 1024){
+    this.file = file;
+    this.size = file.size;
+    this.chunkSize = chunkSize;
+    this.pos = 0;
+    this.buf = new Uint8Array(0);
+    this.bufStart = 0;
+    this.bufEnd = 0;
+  }
+  eof(){ return this.pos >= this.size; }
+  seek(offset){
+    this.pos = Math.max(0, Math.min(this.size, offset));
+  }
+  skip(n){
+    if(n <= 0) return;
+    this.pos = Math.min(this.size, this.pos + n);
+  }
+  async ensure(n){
+    const avail = (this.pos >= this.bufStart && this.pos < this.bufEnd) ? (this.bufEnd - this.pos) : 0;
+    if(avail >= n) return true;
+    const remaining = this.size - this.pos;
+    if(remaining <= 0) return false;
+    const want = Math.min(remaining, Math.max(n, this.chunkSize));
+    const ab = await this.file.slice(this.pos, this.pos + want).arrayBuffer();
+    this.buf = new Uint8Array(ab);
+    this.bufStart = this.pos;
+    this.bufEnd = this.pos + this.buf.length;
+    return (this.bufEnd - this.pos) >= n;
+  }
+  async readByte(){
+    if(!(await this.ensure(1))) return -1;
+    const b = this.buf[this.pos - this.bufStart];
+    this.pos++;
+    return b;
+  }
+  async peekBytes(n){
+    const avail = Math.min(n, this.size - this.pos);
+    if(avail <= 0) return new Uint8Array(0);
+    await this.ensure(avail);
+    const off = this.pos - this.bufStart;
+    return this.buf.subarray(off, off + Math.min(avail, this.buf.length - off));
+  }
+  async readBytes(n, copy = true){
+    if(n <= 0) return new Uint8Array(0);
+    if(n > MAX_BLOCK_BYTES) throw new Error("Matroska element exceeds safe size limit (" + n + " bytes).");
+    if(!(await this.ensure(n))) throw new Error("Unexpected end of file while reading Matroska data.");
+    const off = this.pos - this.bufStart;
+    const slice = this.buf.subarray(off, off + n);
+    this.pos += n;
+    return copy ? slice.slice() : slice;
+  }
+  async readElementHeader(limitEnd){
+    const maxEnd = (limitEnd !== null && limitEnd !== undefined) ? Math.min(limitEnd, this.size) : this.size;
+    if(this.pos >= maxEnd) return null;
+    const startPos = this.pos;
+    const first = await this.readByte();
+    if(first < 0) return null;
+    if(first === 0) return { invalid: true, startPos };
+    let idLen = 1, mask = 0x80;
+    while(idLen <= 4 && (first & mask) === 0){ mask >>= 1; idLen++; }
+    if(idLen > 4 || this.pos + (idLen - 1) > maxEnd){
+      this.pos = startPos;
+      return { invalid: true, startPos };
+    }
+    let id = first;
+    for(let i = 1; i < idLen; i++){
+      const b = await this.readByte();
+      if(b < 0){ this.pos = startPos; return null; }
+      id = id * 256 + b;
+    }
+    if(this.pos >= maxEnd){ this.pos = startPos; return null; }
+    const sFirst = await this.readByte();
+    if(sFirst < 0 || sFirst === 0){ this.pos = startPos; return { invalid: true, startPos }; }
+    let sLen = 1, sMask = 0x80;
+    while(sLen <= 8 && (sFirst & sMask) === 0){ sMask >>= 1; sLen++; }
+    if(sLen > 8 || this.pos + (sLen - 1) > maxEnd){
+      this.pos = startPos;
+      return { invalid: true, startPos };
+    }
+    const valMask = sMask - 1;
+    let sizeVal = sFirst & valMask;
+    let allOnes = (sizeVal === valMask);
+    for(let i = 1; i < sLen; i++){
+      const b = await this.readByte();
+      if(b < 0){ this.pos = startPos; return null; }
+      if(b !== 0xFF) allOnes = false;
+      sizeVal = sizeVal * 256 + b;
+    }
+    const dataStart = this.pos;
+    const unknown = allOnes;
+    const dataEnd = unknown ? null : Math.min(maxEnd, dataStart + sizeVal);
+    return { id, size: unknown ? null : sizeVal, unknown, startPos, dataStart, dataEnd, invalid: false };
+  }
+  async readUInt(n){
+    if(n <= 0) return 0;
+    const b = await this.readBytes(n, false);
+    let v = 0;
+    for(let i = 0; i < b.length; i++) v = v * 256 + b[i];
+    return v;
+  }
+  async readSInt(n){
+    if(n <= 0) return 0;
+    const b = await this.readBytes(n, false);
+    let v = (b[0] & 0x80) ? (b[0] - 256) : b[0];
+    for(let i = 1; i < b.length; i++) v = v * 256 + b[i];
+    return v;
+  }
+  async readFloat(n){
+    if(n === 0) return 0;
+    const b = await this.readBytes(n, false);
+    const dv = new DataView(b.buffer, b.byteOffset, b.byteLength);
+    if(n === 4) return dv.getFloat32(0, false);
+    if(n === 8) return dv.getFloat64(0, false);
+    return 0;
+  }
+  async readUtf8(n){
+    if(n <= 0) return "";
+    const b = await this.readBytes(n, false);
+    let end = b.length;
+    while(end > 0 && b[end - 1] === 0) end--;
+    return UTF8_DECODER.decode(b.subarray(0, end));
+  }
+}
+
+/* Read unsigned / signed VINT from an in-memory Uint8Array (for blocks & lacing). */
+function readMemVintUnsigned(buf, offset){
+  if(offset >= buf.length) return null;
+  const first = buf[offset];
+  if(first === 0) return null;
+  let len = 1, mask = 0x80;
+  while(len <= 8 && (first & mask) === 0){ mask >>= 1; len++; }
+  if(len > 8 || offset + len > buf.length) return null;
+  let val = first & (mask - 1);
+  for(let i = 1; i < len; i++) val = val * 256 + buf[offset + i];
+  return { value: val, length: len };
+}
+function readMemVintSigned(buf, offset){
+  const u = readMemVintUnsigned(buf, offset);
+  if(!u) return null;
+  const bias = Math.pow(2, 7 * u.length - 1) - 1;
+  return { value: u.value - bias, length: u.length };
+}
+
+/* Fast magic-byte probe (reads only first 4096 bytes). */
+async function probeEbmlMagic(file){
+  const out = { isEbml: false, isMatroska: false, docType: "" };
+  try{
+    if(!file || file.size < 4) return out;
+    const head = new Uint8Array(await file.slice(0, Math.min(4096, file.size)).arrayBuffer());
+    if(head[0]===0x1A && head[1]===0x45 && head[2]===0xDF && head[3]===0xA3){
+      out.isEbml = true;
+      const r = new FileChunkReader(file.slice(0, Math.min(4096, file.size)), 4096);
+      const h = await r.readElementHeader(r.size);
+      if(h && !h.invalid && h.id === EBML_ID.EBML){
+        const end = h.dataEnd !== null ? h.dataEnd : r.size;
+        while(r.pos < end){
+          const c = await r.readElementHeader(end);
+          if(!c || c.invalid) break;
+          if(c.id === EBML_ID.DOC_TYPE && c.size !== null && c.size <= 64){
+            out.docType = (await r.readUtf8(c.size)).trim().toLowerCase();
+            break;
+          }else if(c.dataEnd !== null){
+            r.seek(c.dataEnd);
+          }else break;
+        }
+      }
+      out.isMatroska = (out.docType === "matroska") || (!out.docType && /\.(mkv|mka)$/i.test(file.name||""));
+    }
+  }catch(e){ /* ignore probe error */ }
+  return out;
+}
+
+class MatroskaDemuxer {
+  constructor(file){
+    this.file = file;
+    this.reader = new FileChunkReader(file, 1024 * 1024);
+    this.docType = "";
+    this.segmentDataStart = 0;
+    this.segmentEnd = file.size;
+    this.timestampScale = 1000000; // default 1 ms in ns
+    this.durationSec = 0;
+    this.title = "";
+    this.tracks = [];
+    this.tracksByNumber = new Map();
+    this.cues = [];                // { time, track, clusterOffset, relPos }
+    this.keyframeIndex = [];       // sorted { time, clusterOffset } for primary video track
+    this.discoveredClusters = [];  // sorted { time, clusterOffset } built while demuxing/scanning
+    this.firstClusterOffset = -1;
+    this.seekEntries = [];         // { id, offset }
+    this.visitedSeekHeads = new Set();
+    this.parsedInfo = false;
+    this.parsedTracks = false;
+    this.parsedCues = false;
+
+    /* Streaming cluster state */
+    this.curClusterOffset = -1;
+    this.curClusterEnd = null;     // null if unknown-size cluster
+    this.curClusterTimestamp = 0;
+    this.pendingPackets = [];
+    this.eof = false;
+  }
+
+  async open(){
+    const r = this.reader;
+    r.seek(0);
+    const ebmlH = await r.readElementHeader(r.size);
+    if(!ebmlH || ebmlH.invalid || ebmlH.id !== EBML_ID.EBML){
+      throw new Error("Invalid Matroska file: missing EBML header (expected bytes 1A 45 DF A3).");
+    }
+    const ebmlEnd = ebmlH.dataEnd !== null ? ebmlH.dataEnd : r.size;
+    while(r.pos < ebmlEnd){
+      const c = await r.readElementHeader(ebmlEnd);
+      if(!c || c.invalid) break;
+      if(c.id === EBML_ID.DOC_TYPE && c.size !== null){
+        this.docType = (await r.readUtf8(c.size)).trim().toLowerCase();
+      }else if(c.dataEnd !== null){
+        r.seek(c.dataEnd);
+      }else break;
+    }
+    r.seek(ebmlEnd);
+
+    /* Locate Segment (skip any leading Void/CRC elements) */
+    let segH = null;
+    while(!r.eof()){
+      const h = await r.readElementHeader(r.size);
+      if(!h || h.invalid) break;
+      if(h.id === EBML_ID.SEGMENT){ segH = h; break; }
+      if(h.dataEnd !== null) r.seek(h.dataEnd);
+      else break;
+    }
+    if(!segH){
+      throw new Error("Malformed Matroska file: Segment element not found.");
+    }
+    this.segmentDataStart = segH.dataStart;
+    this.segmentEnd = segH.dataEnd !== null ? segH.dataEnd : r.size;
+
+    /* Scan top-level Segment children up to first Cluster */
+    r.seek(this.segmentDataStart);
+    while(r.pos < this.segmentEnd){
+      const h = await r.readElementHeader(this.segmentEnd);
+      if(!h || h.invalid) break;
+      if(h.id === EBML_ID.CLUSTER){
+        this.firstClusterOffset = h.startPos;
+        break;
+      }else if(h.id === EBML_ID.SEEK_HEAD){
+        await this._parseSeekHead(h);
+      }else if(h.id === EBML_ID.INFO){
+        await this._parseInfo(h);
+      }else if(h.id === EBML_ID.TRACKS){
+        await this._parseTracks(h);
+      }else if(h.id === EBML_ID.CUES){
+        await this._parseCues(h);
+      }else if(h.dataEnd !== null){
+        r.seek(h.dataEnd);
+      }else{
+        break;
+      }
+    }
+
+    /* Follow SeekHead pointers (handles Info/Tracks/Cues placed at end of multi-GB files) */
+    await this._followSeekHeads();
+
+    if(!this.parsedTracks || this.tracks.length === 0){
+      throw new Error("Malformed or truncated Matroska file: no Tracks metadata found.");
+    }
+
+    /* Build keyframe index from Cues */
+    this._rebuildKeyframeIndex();
+
+    /* Fallback duration from last Cue if Info.Duration missing */
+    if((!this.durationSec || !isFinite(this.durationSec)) && this.cues.length > 0){
+      this.durationSec = this.cues[this.cues.length - 1].time;
+    }
+
+    /* Position reader at first Cluster */
+    if(this.firstClusterOffset >= 0){
+      this._resetStreamAt(this.firstClusterOffset);
+    }else{
+      this.eof = true;
+    }
+  }
+
+  async _parseSeekHead(h){
+    const r = this.reader;
+    if(this.visitedSeekHeads.has(h.startPos)){
+      if(h.dataEnd !== null) r.seek(h.dataEnd);
+      return;
+    }
+    this.visitedSeekHeads.add(h.startPos);
+    const end = h.dataEnd !== null ? h.dataEnd : this.segmentEnd;
+    while(r.pos < end){
+      const c = await r.readElementHeader(end);
+      if(!c || c.invalid) break;
+      if(c.id === EBML_ID.SEEK){
+        const sEnd = c.dataEnd !== null ? c.dataEnd : end;
+        let seekId = 0, seekPos = -1;
+        while(r.pos < sEnd){
+          const sc = await r.readElementHeader(sEnd);
+          if(!sc || sc.invalid) break;
+          if(sc.id === EBML_ID.SEEK_ID && sc.size !== null && sc.size <= 4){
+            seekId = await r.readUInt(sc.size);
+          }else if(sc.id === EBML_ID.SEEK_POSITION && sc.size !== null && sc.size <= 8){
+            seekPos = await r.readUInt(sc.size);
+          }else if(sc.dataEnd !== null){
+            r.seek(sc.dataEnd);
+          }else break;
+        }
+        if(seekId && seekPos >= 0){
+          const abs = this.segmentDataStart + seekPos;
+          if(abs < this.segmentEnd) this.seekEntries.push({ id: seekId, offset: abs });
+        }
+        r.seek(sEnd);
+      }else if(c.dataEnd !== null){
+        r.seek(c.dataEnd);
+      }else break;
+    }
+    if(h.dataEnd !== null) r.seek(h.dataEnd);
+  }
+
+  async _followSeekHeads(){
+    const r = this.reader;
+    const processed = new Set();
+    let idx = 0;
+    while(idx < this.seekEntries.length && idx < 64){
+      const entry = this.seekEntries[idx++];
+      const key = entry.id + "@" + entry.offset;
+      if(processed.has(key)) continue;
+      processed.add(key);
+      const want =
+        (entry.id === EBML_ID.SEEK_HEAD && !this.visitedSeekHeads.has(entry.offset)) ||
+        (entry.id === EBML_ID.INFO && !this.parsedInfo) ||
+        (entry.id === EBML_ID.TRACKS && !this.parsedTracks) ||
+        (entry.id === EBML_ID.CUES && !this.parsedCues) ||
+        (entry.id === EBML_ID.CLUSTER && this.firstClusterOffset < 0);
+      if(!want) continue;
+      if(entry.id === EBML_ID.CLUSTER){
+        this.firstClusterOffset = entry.offset;
+        continue;
+      }
+      try{
+        r.seek(entry.offset);
+        const h = await r.readElementHeader(this.segmentEnd);
+        if(!h || h.invalid || h.id !== entry.id) continue;
+        if(h.id === EBML_ID.SEEK_HEAD) await this._parseSeekHead(h);
+        else if(h.id === EBML_ID.INFO) await this._parseInfo(h);
+        else if(h.id === EBML_ID.TRACKS) await this._parseTracks(h);
+        else if(h.id === EBML_ID.CUES) await this._parseCues(h);
+      }catch(e){ /* ignore bad seek entry */ }
+    }
+  }
+
+  async _parseInfo(h){
+    const r = this.reader;
+    const end = h.dataEnd !== null ? h.dataEnd : this.segmentEnd;
+    let rawDur = 0;
+    while(r.pos < end){
+      const c = await r.readElementHeader(end);
+      if(!c || c.invalid) break;
+      if(c.id === EBML_ID.TIMESTAMP_SCALE && c.size !== null){
+        const v = await r.readUInt(c.size);
+        if(v > 0) this.timestampScale = v;
+      }else if(c.id === EBML_ID.DURATION && c.size !== null){
+        rawDur = await r.readFloat(c.size);
+      }else if(c.id === EBML_ID.TITLE && c.size !== null){
+        this.title = await r.readUtf8(c.size);
+      }else if(c.dataEnd !== null){
+        r.seek(c.dataEnd);
+      }else break;
+    }
+    if(rawDur > 0) this.durationSec = rawDur * (this.timestampScale / 1e9);
+    this.parsedInfo = true;
+    if(h.dataEnd !== null) r.seek(h.dataEnd);
+  }
+
+  async _parseTracks(h){
+    const r = this.reader;
+    const end = h.dataEnd !== null ? h.dataEnd : this.segmentEnd;
+    while(r.pos < end){
+      const c = await r.readElementHeader(end);
+      if(!c || c.invalid) break;
+      if(c.id === EBML_ID.TRACK_ENTRY){
+        const tr = await this._parseTrackEntry(c);
+        if(tr && tr.trackNumber > 0){
+          this.tracks.push(tr);
+          this.tracksByNumber.set(tr.trackNumber, tr);
+        }
+      }else if(c.dataEnd !== null){
+        r.seek(c.dataEnd);
+      }else break;
+    }
+    this.parsedTracks = true;
+    if(h.dataEnd !== null) r.seek(h.dataEnd);
+  }
+
+  async _parseTrackEntry(h){
+    const r = this.reader;
+    const end = h.dataEnd !== null ? h.dataEnd : this.segmentEnd;
+    const tr = {
+      trackNumber: 0, trackUid: 0, trackType: 0,
+      flagEnabled: true, flagDefault: true, flagForced: false,
+      defaultDuration: 0, codecDelay: 0, seekPreRoll: 0,
+      name: "", language: "", codecId: "", codecPrivate: null,
+      headerStripBytes: null, compAlgo: null,
+      video: { pixelWidth: 0, pixelHeight: 0, displayWidth: 0, displayHeight: 0, displayUnit: 0, colour: {} },
+      audio: { samplingFrequency: 8000, outputSamplingFrequency: 0, channels: 1, bitDepth: 0 }
+    };
+    while(r.pos < end){
+      const c = await r.readElementHeader(end);
+      if(!c || c.invalid) break;
+      if(c.id === EBML_ID.TRACK_NUMBER && c.size !== null) tr.trackNumber = await r.readUInt(c.size);
+      else if(c.id === EBML_ID.TRACK_UID && c.size !== null) tr.trackUid = await r.readUInt(c.size);
+      else if(c.id === EBML_ID.TRACK_TYPE && c.size !== null) tr.trackType = await r.readUInt(c.size);
+      else if(c.id === EBML_ID.FLAG_ENABLED && c.size !== null) tr.flagEnabled = (await r.readUInt(c.size)) !== 0;
+      else if(c.id === EBML_ID.FLAG_DEFAULT && c.size !== null) tr.flagDefault = (await r.readUInt(c.size)) !== 0;
+      else if(c.id === EBML_ID.FLAG_FORCED && c.size !== null) tr.flagForced = (await r.readUInt(c.size)) !== 0;
+      else if(c.id === EBML_ID.DEFAULT_DURATION && c.size !== null) tr.defaultDuration = await r.readUInt(c.size);
+      else if(c.id === EBML_ID.CODEC_DELAY && c.size !== null) tr.codecDelay = await r.readUInt(c.size);
+      else if(c.id === EBML_ID.SEEK_PRE_ROLL && c.size !== null) tr.seekPreRoll = await r.readUInt(c.size);
+      else if(c.id === EBML_ID.NAME && c.size !== null) tr.name = await r.readUtf8(c.size);
+      else if(c.id === EBML_ID.LANGUAGE_BCP47 && c.size !== null) tr.language = await r.readUtf8(c.size);
+      else if(c.id === EBML_ID.LANGUAGE && c.size !== null){
+        const lang = await r.readUtf8(c.size);
+        if(!tr.language) tr.language = lang;
+      }
+      else if(c.id === EBML_ID.CODEC_ID && c.size !== null) tr.codecId = await r.readUtf8(c.size);
+      else if(c.id === EBML_ID.CODEC_PRIVATE && c.size !== null) tr.codecPrivate = await r.readBytes(c.size, true);
+      else if(c.id === EBML_ID.VIDEO) await this._parseVideoMeta(c, tr.video);
+      else if(c.id === EBML_ID.AUDIO) await this._parseAudioMeta(c, tr.audio);
+      else if(c.id === EBML_ID.CONTENT_ENCODINGS) await this._parseContentEncodings(c, tr);
+      else if(c.dataEnd !== null) r.seek(c.dataEnd);
+      else break;
+    }
+    if(h.dataEnd !== null) r.seek(h.dataEnd);
+    return tr;
+  }
+
+  async _parseVideoMeta(h, v){
+    const r = this.reader;
+    const end = h.dataEnd !== null ? h.dataEnd : this.segmentEnd;
+    while(r.pos < end){
+      const c = await r.readElementHeader(end);
+      if(!c || c.invalid) break;
+      if(c.id === EBML_ID.PIXEL_WIDTH && c.size !== null) v.pixelWidth = await r.readUInt(c.size);
+      else if(c.id === EBML_ID.PIXEL_HEIGHT && c.size !== null) v.pixelHeight = await r.readUInt(c.size);
+      else if(c.id === EBML_ID.DISPLAY_WIDTH && c.size !== null) v.displayWidth = await r.readUInt(c.size);
+      else if(c.id === EBML_ID.DISPLAY_HEIGHT && c.size !== null) v.displayHeight = await r.readUInt(c.size);
+      else if(c.id === EBML_ID.DISPLAY_UNIT && c.size !== null) v.displayUnit = await r.readUInt(c.size);
+      else if(c.id === EBML_ID.COLOUR){
+        const ce = c.dataEnd !== null ? c.dataEnd : end;
+        while(r.pos < ce){
+          const cc = await r.readElementHeader(ce);
+          if(!cc || cc.invalid) break;
+          if(cc.id === EBML_ID.BITS_PER_CHANNEL && cc.size !== null) v.colour.bitsPerChannel = await r.readUInt(cc.size);
+          else if(cc.id === EBML_ID.MATRIX_COEFF && cc.size !== null) v.colour.matrix = await r.readUInt(cc.size);
+          else if(cc.id === EBML_ID.PRIMARIES && cc.size !== null) v.colour.primaries = await r.readUInt(cc.size);
+          else if(cc.id === EBML_ID.TRANSFER_CHAR && cc.size !== null) v.colour.transfer = await r.readUInt(cc.size);
+          else if(cc.id === EBML_ID.RANGE && cc.size !== null) v.colour.range = await r.readUInt(cc.size);
+          else if(cc.dataEnd !== null) r.seek(cc.dataEnd);
+          else break;
+        }
+        r.seek(ce);
+      }
+      else if(c.dataEnd !== null) r.seek(c.dataEnd);
+      else break;
+    }
+    if(h.dataEnd !== null) r.seek(h.dataEnd);
+  }
+
+  async _parseAudioMeta(h, a){
+    const r = this.reader;
+    const end = h.dataEnd !== null ? h.dataEnd : this.segmentEnd;
+    while(r.pos < end){
+      const c = await r.readElementHeader(end);
+      if(!c || c.invalid) break;
+      if(c.id === EBML_ID.SAMPLING_FREQ && c.size !== null) a.samplingFrequency = await r.readFloat(c.size);
+      else if(c.id === EBML_ID.OUTPUT_SAMPLING_FREQ && c.size !== null) a.outputSamplingFrequency = await r.readFloat(c.size);
+      else if(c.id === EBML_ID.CHANNELS && c.size !== null) a.channels = await r.readUInt(c.size);
+      else if(c.id === EBML_ID.BIT_DEPTH && c.size !== null) a.bitDepth = await r.readUInt(c.size);
+      else if(c.dataEnd !== null) r.seek(c.dataEnd);
+      else break;
+    }
+    if(h.dataEnd !== null) r.seek(h.dataEnd);
+  }
+
+  async _parseContentEncodings(h, tr){
+    const r = this.reader;
+    const end = h.dataEnd !== null ? h.dataEnd : this.segmentEnd;
+    while(r.pos < end){
+      const c = await r.readElementHeader(end);
+      if(!c || c.invalid) break;
+      if(c.id === EBML_ID.CONTENT_ENCODING){
+        const ce = c.dataEnd !== null ? c.dataEnd : end;
+        while(r.pos < ce){
+          const ec = await r.readElementHeader(ce);
+          if(!ec || ec.invalid) break;
+          if(ec.id === EBML_ID.CONTENT_COMPRESSION){
+            const compEnd = ec.dataEnd !== null ? ec.dataEnd : ce;
+            let algo = 0, settings = null;
+            while(r.pos < compEnd){
+              const cc = await r.readElementHeader(compEnd);
+              if(!cc || cc.invalid) break;
+              if(cc.id === EBML_ID.CONTENT_COMP_ALGO && cc.size !== null) algo = await r.readUInt(cc.size);
+              else if(cc.id === EBML_ID.CONTENT_COMP_SETTINGS && cc.size !== null) settings = await r.readBytes(cc.size, true);
+              else if(cc.dataEnd !== null) r.seek(cc.dataEnd);
+              else break;
+            }
+            tr.compAlgo = algo;
+            if(algo === 3 && settings && settings.length > 0) tr.headerStripBytes = settings;
+            r.seek(compEnd);
+          }else if(ec.dataEnd !== null) r.seek(ec.dataEnd);
+          else break;
+        }
+        r.seek(ce);
+      }else if(c.dataEnd !== null) r.seek(c.dataEnd);
+      else break;
+    }
+    if(h.dataEnd !== null) r.seek(h.dataEnd);
+  }
+
+  async _parseCues(h){
+    const r = this.reader;
+    const end = h.dataEnd !== null ? h.dataEnd : this.segmentEnd;
+    while(r.pos < end){
+      const c = await r.readElementHeader(end);
+      if(!c || c.invalid) break;
+      if(c.id === EBML_ID.CUE_POINT){
+        const cpEnd = c.dataEnd !== null ? c.dataEnd : end;
+        let cueTime = -1;
+        const positions = [];
+        while(r.pos < cpEnd){
+          const sc = await r.readElementHeader(cpEnd);
+          if(!sc || sc.invalid) break;
+          if(sc.id === EBML_ID.CUE_TIME && sc.size !== null){
+            cueTime = await r.readUInt(sc.size);
+          }else if(sc.id === EBML_ID.CUE_TRACK_POSITIONS){
+            const tpEnd = sc.dataEnd !== null ? sc.dataEnd : cpEnd;
+            let track = 0, clusterPos = -1, relPos = 0;
+            while(r.pos < tpEnd){
+              const tc = await r.readElementHeader(tpEnd);
+              if(!tc || tc.invalid) break;
+              if(tc.id === EBML_ID.CUE_TRACK && tc.size !== null) track = await r.readUInt(tc.size);
+              else if(tc.id === EBML_ID.CUE_CLUSTER_POSITION && tc.size !== null) clusterPos = await r.readUInt(tc.size);
+              else if(tc.id === EBML_ID.CUE_RELATIVE_POSITION && tc.size !== null) relPos = await r.readUInt(tc.size);
+              else if(tc.dataEnd !== null) r.seek(tc.dataEnd);
+              else break;
+            }
+            if(clusterPos >= 0) positions.push({ track, clusterOffset: this.segmentDataStart + clusterPos, relPos });
+            r.seek(tpEnd);
+          }else if(sc.dataEnd !== null) r.seek(sc.dataEnd);
+          else break;
+        }
+        if(cueTime >= 0){
+          const tSec = cueTime * (this.timestampScale / 1e9);
+          for(const p of positions){
+            if(p.clusterOffset < this.segmentEnd){
+              this.cues.push({ time: tSec, track: p.track, clusterOffset: p.clusterOffset, relPos: p.relPos });
+            }
+          }
+        }
+        r.seek(cpEnd);
+      }else if(c.dataEnd !== null) r.seek(c.dataEnd);
+      else break;
+    }
+    this.cues.sort((a,b)=>a.time - b.time);
+    this.parsedCues = true;
+    if(h.dataEnd !== null) r.seek(h.dataEnd);
+  }
+
+  _rebuildKeyframeIndex(preferredVideoTrack){
+    const vTracks = this.tracks.filter(t => t.trackType === 1);
+    const vNum = preferredVideoTrack || (vTracks[0] ? vTracks[0].trackNumber : 0);
+    let list = vNum ? this.cues.filter(c => c.track === vNum) : [];
+    if(list.length === 0) list = this.cues;
+    const out = [];
+    for(const c of list){
+      if(out.length === 0 || out[out.length - 1].clusterOffset !== c.clusterOffset || c.time > out[out.length - 1].time + 0.05){
+        out.push({ time: c.time, clusterOffset: c.clusterOffset });
+      }
+    }
+    this.keyframeIndex = out;
+  }
+
+  _recordDiscoveredKeyframe(time, clusterOffset){
+    if(clusterOffset < 0) return;
+    const arr = this.discoveredClusters;
+    if(arr.length > 0){
+      const last = arr[arr.length - 1];
+      if(last.clusterOffset === clusterOffset) return;
+      if(clusterOffset > last.clusterOffset){
+        arr.push({ time, clusterOffset });
+        return;
+      }
+    }
+    // Binary insert if out of order
+    let lo = 0, hi = arr.length;
+    while(lo < hi){
+      const mid = (lo + hi) >> 1;
+      if(arr[mid].clusterOffset < clusterOffset) lo = mid + 1;
+      else hi = mid;
+    }
+    if(lo < arr.length && arr[lo].clusterOffset === clusterOffset) return;
+    arr.splice(lo, 0, { time, clusterOffset });
+  }
+
+  _resetStreamAt(offset){
+    this.reader.seek(offset);
+    this.curClusterOffset = -1;
+    this.curClusterEnd = null;
+    this.curClusterTimestamp = 0;
+    this.pendingPackets = [];
+    this.eof = false;
+  }
+
+  /* Seek to the nearest keyframe/Cluster at or before targetSec. */
+  async seekToTime(targetSec, videoTrackNum){
+    if(this.firstClusterOffset < 0){ this.eof = true; return 0; }
+    if(targetSec <= 0.05){
+      this._resetStreamAt(this.firstClusterOffset);
+      return 0;
+    }
+
+    /* 1. Use Cues keyframeIndex if present */
+    if(this.keyframeIndex.length > 0){
+      let best = this.keyframeIndex[0];
+      for(let i = 0; i < this.keyframeIndex.length; i++){
+        if(this.keyframeIndex[i].time <= targetSec + 0.005) best = this.keyframeIndex[i];
+        else break;
+      }
+      this._resetStreamAt(best.clusterOffset);
+      return best.time;
+    }
+
+    /* 2. Use discoveredClusters built during demuxing; if target is beyond, scan Cluster headers forward */
+    let best = { time: 0, clusterOffset: this.firstClusterOffset };
+    for(const entry of this.discoveredClusters){
+      if(entry.time <= targetSec + 0.005) best = entry;
+      else break;
+    }
+    const lastDisc = this.discoveredClusters.length > 0 ? this.discoveredClusters[this.discoveredClusters.length - 1] : null;
+    if(!lastDisc || targetSec > lastDisc.time){
+      const scanStart = lastDisc ? lastDisc.clusterOffset : this.firstClusterOffset;
+      best = await this._scanClustersToTime(scanStart, targetSec, best);
+    }
+    this._resetStreamAt(best.clusterOffset);
+    return best.time;
+  }
+
+  async _scanClustersToTime(startOffset, targetSec, bestSoFar){
+    const r = this.reader;
+    r.seek(startOffset);
+    let best = bestSoFar;
+    let guard = 0;
+    while(r.pos < this.segmentEnd && guard++ < 50000){
+      const h = await r.readElementHeader(this.segmentEnd);
+      if(!h || h.invalid) break;
+      if(h.id === EBML_ID.CLUSTER){
+        const cEnd = h.dataEnd !== null ? h.dataEnd : this.segmentEnd;
+        let cTs = -1;
+        /* Read first few child elements to grab Cluster Timestamp */
+        let cGuard = 0;
+        while(r.pos < cEnd && cGuard++ < 16){
+          const ch = await r.readElementHeader(cEnd);
+          if(!ch || ch.invalid) break;
+          if(SEGMENT_TOP_IDS.has(ch.id)){ r.seek(ch.startPos); break; }
+          if(ch.id === EBML_ID.CLUSTER_TIMESTAMP && ch.size !== null){
+            cTs = (await r.readUInt(ch.size)) * (this.timestampScale / 1e9);
+            break;
+          }else if(ch.dataEnd !== null){
+            r.seek(ch.dataEnd);
+          }else break;
+        }
+        if(cTs >= 0){
+          this._recordDiscoveredKeyframe(cTs, h.startPos);
+          if(cTs <= targetSec + 0.005){
+            best = { time: cTs, clusterOffset: h.startPos };
+          }else{
+            break;
+          }
+        }
+        if(h.dataEnd !== null){
+          r.seek(h.dataEnd);
+        }else{
+          /* Unknown-size cluster: skip blocks until next top-level element */
+          while(r.pos < this.segmentEnd){
+            const ch = await r.readElementHeader(this.segmentEnd);
+            if(!ch || ch.invalid) break;
+            if(SEGMENT_TOP_IDS.has(ch.id)){ r.seek(ch.startPos); break; }
+            if(ch.dataEnd !== null) r.seek(ch.dataEnd);
+            else break;
+          }
+        }
+      }else if(h.dataEnd !== null){
+        r.seek(h.dataEnd);
+      }else break;
+    }
+    return best;
+  }
+
+  /* Pull next packet from stream. Returns null at EOF. */
+  async nextPacket(primaryVideoTrackNum){
+    if(this.pendingPackets.length > 0) return this.pendingPackets.shift();
+    if(this.eof) return null;
+
+    const r = this.reader;
+    while(r.pos < this.segmentEnd){
+      /* If not currently inside a Cluster, find the next Cluster */
+      if(this.curClusterOffset < 0){
+        const h = await r.readElementHeader(this.segmentEnd);
+        if(!h){ this.eof = true; return null; }
+        if(h.invalid){
+          /* Attempt brief resync for next Cluster signature 1F 43 B6 75 */
+          const found = await this._resyncToNextCluster();
+          if(!found){ this.eof = true; return null; }
+          continue;
+        }
+        if(h.id === EBML_ID.CLUSTER){
+          this.curClusterOffset = h.startPos;
+          this.curClusterEnd = h.dataEnd; // null if unknown-size
+          this.curClusterTimestamp = 0;
+        }else if(h.dataEnd !== null){
+          r.seek(h.dataEnd);
+        }else{
+          this.eof = true;
+          return null;
+        }
+        continue;
+      }
+
+      /* Inside a Cluster */
+      const limit = this.curClusterEnd !== null ? this.curClusterEnd : this.segmentEnd;
+      if(r.pos >= limit){
+        this.curClusterOffset = -1;
+        this.curClusterEnd = null;
+        continue;
+      }
+      const ch = await r.readElementHeader(limit);
+      if(!ch){
+        this.curClusterOffset = -1;
+        this.curClusterEnd = null;
+        continue;
+      }
+      if(ch.invalid){
+        this.curClusterOffset = -1;
+        this.curClusterEnd = null;
+        const found = await this._resyncToNextCluster();
+        if(!found){ this.eof = true; return null; }
+        continue;
+      }
+      /* Unknown-size Cluster boundary check: hitting a Segment-level element ends current Cluster */
+      if(this.curClusterEnd === null && SEGMENT_TOP_IDS.has(ch.id)){
+        r.seek(ch.startPos);
+        this.curClusterOffset = -1;
+        this.curClusterEnd = null;
+        continue;
+      }
+
+      if(ch.id === EBML_ID.CLUSTER_TIMESTAMP && ch.size !== null){
+        this.curClusterTimestamp = await r.readUInt(ch.size);
+      }else if(ch.id === EBML_ID.SIMPLE_BLOCK && ch.size !== null){
+        const raw = await r.readBytes(ch.size, false);
+        this._parseBlockBytes(raw, true, null, false, primaryVideoTrackNum);
+        if(this.pendingPackets.length > 0) return this.pendingPackets.shift();
+      }else if(ch.id === EBML_ID.BLOCK_GROUP){
+        await this._parseBlockGroup(ch, limit, primaryVideoTrackNum);
+        if(this.pendingPackets.length > 0) return this.pendingPackets.shift();
+      }else if(ch.dataEnd !== null){
+        r.seek(ch.dataEnd);
+      }else{
+        this.curClusterOffset = -1;
+        this.curClusterEnd = null;
+      }
+    }
+    this.eof = true;
+    return null;
+  }
+
+  async _resyncToNextCluster(){
+    const r = this.reader;
+    const maxScan = Math.min(this.segmentEnd, r.pos + 4 * 1024 * 1024);
+    while(r.pos + 4 <= maxScan){
+      const chunk = await r.peekBytes(Math.min(65536, maxScan - r.pos));
+      if(chunk.length < 4) return false;
+      for(let i = 0; i <= chunk.length - 4; i++){
+        if(chunk[i]===0x1F && chunk[i+1]===0x43 && chunk[i+2]===0xB6 && chunk[i+3]===0x75){
+          r.seek(r.pos + i);
+          return true;
+        }
+      }
+      r.skip(Math.max(1, chunk.length - 3));
+    }
+    return false;
+  }
+
+  async _parseBlockGroup(h, clusterLimit, primaryVideoTrackNum){
+    const r = this.reader;
+    const end = h.dataEnd !== null ? h.dataEnd : clusterLimit;
+    let blockBytes = null;
+    let blockDur = null;
+    let hasRef = false;
+    while(r.pos < end){
+      const c = await r.readElementHeader(end);
+      if(!c || c.invalid) break;
+      if(h.dataEnd === null && (SEGMENT_TOP_IDS.has(c.id) || c.id === EBML_ID.SIMPLE_BLOCK || c.id === EBML_ID.BLOCK_GROUP)){
+        r.seek(c.startPos);
+        break;
+      }
+      if(c.id === EBML_ID.BLOCK && c.size !== null){
+        blockBytes = await r.readBytes(c.size, true);
+      }else if(c.id === EBML_ID.BLOCK_DURATION && c.size !== null){
+        blockDur = (await r.readUInt(c.size)) * (this.timestampScale / 1e9);
+      }else if(c.id === EBML_ID.REFERENCE_BLOCK && c.size !== null){
+        hasRef = true;
+        r.seek(c.dataEnd);
+      }else if(c.dataEnd !== null){
+        r.seek(c.dataEnd);
+      }else break;
+    }
+    if(h.dataEnd !== null) r.seek(h.dataEnd);
+    if(blockBytes) this._parseBlockBytes(blockBytes, false, blockDur, hasRef, primaryVideoTrackNum);
+  }
+
+  _parseBlockBytes(buf, isSimpleBlock, blockDurationSec, hasReferenceBlock, primaryVideoTrackNum){
+    if(buf.length < 4) return;
+    const tv = readMemVintUnsigned(buf, 0);
+    if(!tv) return;
+    const trackNumber = tv.value;
+    let pos = tv.length;
+    if(pos + 3 > buf.length) return;
+
+    /* Signed int16 big-endian relative timestamp */
+    let relTs = (buf[pos] << 8) | buf[pos + 1];
+    if(relTs >= 0x8000) relTs -= 0x10000;
+    pos += 2;
+
+    const flags = buf[pos++];
+    const isKeyframe = isSimpleBlock ? ((flags & 0x80) !== 0) : !hasReferenceBlock;
+    const invisible = (flags & 0x08) !== 0;
+    const lacing = (flags >> 1) & 0x03;
+
+    const track = this.tracksByNumber.get(trackNumber);
+    if(!track) return;
+
+    const basePts = (this.curClusterTimestamp + relTs) * (this.timestampScale / 1e9);
+    const frameSlices = [];
+
+    if(lacing === 0){
+      frameSlices.push(buf.subarray(pos));
+    }else{
+      if(pos >= buf.length) return;
+      const numFrames = buf[pos++] + 1;
+      const sizes = [];
+      if(lacing === 1){
+        /* Xiph lacing */
+        for(let i = 0; i < numFrames - 1; i++){
+          let sz = 0;
+          while(pos < buf.length){
+            const b = buf[pos++];
+            sz += b;
+            if(b < 255) break;
+          }
+          sizes.push(sz);
+        }
+        const used = sizes.reduce((a,b)=>a+b, 0);
+        const lastSz = (buf.length - pos) - used;
+        if(lastSz < 0) return;
+        sizes.push(lastSz);
+      }else if(lacing === 2){
+        /* Fixed-size lacing */
+        const rem = buf.length - pos;
+        if(rem < 0 || rem % numFrames !== 0) return;
+        const each = rem / numFrames;
+        for(let i = 0; i < numFrames; i++) sizes.push(each);
+      }else if(lacing === 3){
+        /* EBML lacing */
+        const firstSz = readMemVintUnsigned(buf, pos);
+        if(!firstSz) return;
+        pos += firstSz.length;
+        let curSz = firstSz.value;
+        sizes.push(curSz);
+        for(let i = 1; i < numFrames - 1; i++){
+          const delta = readMemVintSigned(buf, pos);
+          if(!delta) return;
+          pos += delta.length;
+          curSz += delta.value;
+          if(curSz < 0) return;
+          sizes.push(curSz);
+        }
+        const used = sizes.reduce((a,b)=>a+b, 0);
+        const lastSz = (buf.length - pos) - used;
+        if(lastSz < 0) return;
+        sizes.push(lastSz);
+      }
+      for(let i = 0; i < sizes.length; i++){
+        const sz = sizes[i];
+        if(sz < 0 || pos + sz > buf.length) return;
+        frameSlices.push(buf.subarray(pos, pos + sz));
+        pos += sz;
+      }
+    }
+
+    const n = frameSlices.length;
+    const stepDur = (blockDurationSec && blockDurationSec > 0)
+      ? (blockDurationSec / n)
+      : (track.defaultDuration > 0 ? (track.defaultDuration / 1e9) : 0);
+
+    if(track.trackType === 1 && trackNumber === primaryVideoTrackNum && isKeyframe){
+      this._recordDiscoveredKeyframe(basePts, this.curClusterOffset);
+    }
+
+    const prefix = track.headerStripBytes;
+    for(let i = 0; i < n; i++){
+      const rawSlice = frameSlices[i];
+      let data;
+      if(prefix && prefix.length > 0){
+        data = new Uint8Array(prefix.length + rawSlice.length);
+        data.set(prefix, 0);
+        data.set(rawSlice, prefix.length);
+      }else{
+        data = rawSlice.slice();
+      }
+      this.pendingPackets.push({
+        trackNumber,
+        trackType: track.trackType,
+        pts: basePts + i * stepDur,
+        duration: stepDur,
+        isKeyframe: isKeyframe && (i === 0 || track.trackType === 2),
+        invisible,
+        data,
+        clusterOffset: this.curClusterOffset
+      });
+    }
+  }
+}
+
+/* ---------------- Codec string & WebCodecs config builders ---------------- */
+const hex2 = n => (n & 0xFF).toString(16).toUpperCase().padStart(2, "0");
+
+function friendlyCodecName(codecId){
+  const map = {
+    "V_MPEG4/ISO/AVC": "H.264 / AVC",
+    "V_MPEGH/ISO/HEVC": "HEVC / H.265",
+    "V_VP9": "VP9",
+    "V_VP8": "VP8",
+    "V_AV1": "AV1",
+    "V_MPEG4/ISO/ASP": "MPEG-4 ASP (Xvid/DivX)",
+    "V_MPEG2": "MPEG-2",
+    "V_THEORA": "Theora",
+    "A_AAC": "AAC",
+    "A_AAC/MPEG4/LC": "AAC-LC",
+    "A_AAC/MPEG4/SBR": "HE-AAC",
+    "A_AAC/MPEG2/LC": "AAC (MPEG-2)",
+    "A_OPUS": "Opus",
+    "A_MPEG/L3": "MP3",
+    "A_MPEG/L2": "MP2",
+    "A_VORBIS": "Vorbis",
+    "A_FLAC": "FLAC",
+    "A_AC3": "AC-3 (Dolby Digital)",
+    "A_EAC3": "E-AC-3 (Dolby Digital Plus)",
+    "A_DTS": "DTS",
+    "A_TRUEHD": "Dolby TrueHD",
+    "A_MLP": "MLP",
+    "A_ALAC": "ALAC",
+    "A_PCM/INT/LIT": "PCM (LE)",
+    "A_PCM/INT/BIG": "PCM (BE)",
+    "A_PCM/FLOAT/IEEE": "PCM (Float)",
+    "S_TEXT/UTF8": "SRT",
+    "S_TEXT/ASS": "ASS",
+    "S_TEXT/SSA": "SSA",
+    "S_TEXT/WEBVTT": "WebVTT",
+    "S_HDMV/PGS": "PGS (bitmap)",
+    "S_VOBSUB": "VobSub (bitmap)"
+  };
+  if(map[codecId]) return map[codecId];
+  if(codecId && codecId.startsWith("A_AAC/")) return "AAC";
+  if(codecId && codecId.startsWith("A_DTS/")) return "DTS";
+  return codecId || "Unknown";
+}
+
+function buildHevcCodecStrings(hvcc){
+  if(!hvcc || hvcc.length < 23){
+    return ["hvc1.1.6.L120.90", "hev1.1.6.L120.90", "hvc1.2.4.L123.B0"];
+  }
+  const b1 = hvcc[1];
+  const spaceIdx = (b1 >> 6) & 0x03;
+  const space = ["", "A", "B", "C"][spaceIdx] || "";
+  const tier = ((b1 >> 5) & 0x01) ? "H" : "L";
+  const profileIdc = b1 & 0x1F;
+
+  const compat = ((hvcc[2] * 16777216) + (hvcc[3] << 16) + (hvcc[4] << 8) + hvcc[5]) >>> 0;
+  let compatRev = 0;
+  for(let i = 0; i < 32; i++) compatRev = (compatRev * 2) + ((compat >>> i) & 1);
+  const compatHex = compatRev.toString(16).toUpperCase();
+
+  const levelIdc = hvcc[12];
+  let lastNonZero = -1;
+  for(let i = 5; i >= 0; i--){
+    if(hvcc[6 + i] !== 0){ lastNonZero = i; break; }
+  }
+  let constraints = "";
+  if(lastNonZero >= 0){
+    const parts = [];
+    for(let i = 0; i <= lastNonZero; i++) parts.push(hvcc[6 + i].toString(16).toUpperCase());
+    constraints = "." + parts.join(".");
+  }
+  const suffix = "." + space + profileIdc + "." + compatHex + "." + tier + levelIdc + constraints;
+  return ["hvc1" + suffix, "hev1" + suffix];
+}
+
+function buildVp9CodecStrings(track){
+  let profile = 0, level = 10, bitDepth = 8;
+  const cp = track.codecPrivate;
+  if(cp && cp.length >= 3){
+    let p = 0;
+    while(p + 2 <= cp.length){
+      const id = cp[p], len = cp[p + 1];
+      if(p + 2 + len > cp.length) break;
+      if(id === 1 && len === 1) profile = cp[p + 2];
+      else if(id === 2 && len === 1) level = cp[p + 2];
+      else if(id === 3 && len === 1) bitDepth = cp[p + 2];
+      p += 2 + len;
+    }
+  }else if(track.video && track.video.colour && track.video.colour.bitsPerChannel === 10){
+    profile = 2; bitDepth = 10;
+  }
+  const pp = String(profile).padStart(2, "0");
+  const ll = String(level || 10).padStart(2, "0");
+  const dd = String(bitDepth || 8).padStart(2, "0");
+  const primary = `vp09.${pp}.${ll}.${dd}`;
+  const out = [primary];
+  if(primary !== "vp09.00.10.08") out.push("vp09.00.10.08");
+  return out;
+}
+
+function buildAv1CodecStrings(cp){
+  if(cp && cp.length >= 4 && (cp[0] & 0x7F) === 1){
+    const profile = (cp[1] >> 5) & 0x07;
+    const level = cp[1] & 0x1F;
+    const tier = (cp[2] & 0x80) ? "H" : "M";
+    const highBit = (cp[2] & 0x40) !== 0;
+    const twelve = (cp[2] & 0x20) !== 0;
+    const bd = highBit ? (twelve ? 12 : 10) : 8;
+    const s = `av01.${profile}.${String(level).padStart(2,"0")}${tier}.${String(bd).padStart(2,"0")}`;
+    return [s, "av01.0.08M.08"];
+  }
+  return ["av01.0.08M.08", "av01.0.04M.08"];
+}
+
+function buildVideoDecoderCandidates(track){
+  const id = track.codecId || "";
+  const cp = track.codecPrivate;
+  const v = track.video || {};
+  const base = {};
+  if(v.pixelWidth > 0) base.codedWidth = v.pixelWidth;
+  if(v.pixelHeight > 0) base.codedHeight = v.pixelHeight;
+  if(v.displayUnit === 0 && v.displayWidth > 0 && v.displayHeight > 0){
+    base.displayAspectWidth = v.displayWidth;
+    base.displayAspectHeight = v.displayHeight;
+  }
+  const candidates = [];
+
+  if(id === "V_MPEG4/ISO/AVC"){
+    const codecs = [];
+    if(cp && cp.length >= 4) codecs.push(`avc1.${hex2(cp[1])}${hex2(cp[2])}${hex2(cp[3])}`);
+    codecs.push("avc1.640028", "avc1.4D401F", "avc1.42E01E");
+    for(const c of [...new Set(codecs)]){
+      if(cp && cp.length >= 4) candidates.push({ ...base, codec: c, description: cp });
+      candidates.push({ ...base, codec: c });
+    }
+  }else if(id === "V_MPEGH/ISO/HEVC"){
+    const codecs = buildHevcCodecStrings(cp);
+    for(const c of codecs){
+      if(cp && cp.length >= 23) candidates.push({ ...base, codec: c, description: cp });
+      candidates.push({ ...base, codec: c });
+    }
+  }else if(id === "V_VP9"){
+    /* W3C WebCodecs VP9 registration does not use CodecPrivate as description */
+    for(const c of buildVp9CodecStrings(track)) candidates.push({ ...base, codec: c });
+  }else if(id === "V_VP8"){
+    candidates.push({ ...base, codec: "vp8" });
+    candidates.push({ ...base, codec: "vp08" });
+  }else if(id === "V_AV1"){
+    for(const c of buildAv1CodecStrings(cp)){
+      if(cp && cp.length >= 4) candidates.push({ ...base, codec: c, description: cp });
+      candidates.push({ ...base, codec: c });
+    }
+  }
+  return { label: friendlyCodecName(id), codecId: id, candidates };
+}
+
+function synthesizeAacAsc(sampleRate, channels, aot = 2){
+  const freqs = [96000,88200,64000,48000,44100,32000,24000,22050,16000,12000,11025,8000,7350];
+  let idx = freqs.indexOf(Math.round(sampleRate || 48000));
+  if(idx < 0) idx = 3; // 48000
+  const ch = clamp(channels || 2, 1, 7);
+  return new Uint8Array([
+    ((aot & 0x1F) << 3) | ((idx >> 1) & 0x07),
+    ((idx & 0x01) << 7) | ((ch & 0x0F) << 3)
+  ]);
+}
+
+function buildAudioDecoderCandidates(track){
+  const id = track.codecId || "";
+  const cp = track.codecPrivate;
+  const a = track.audio || {};
+  const sr = Math.round(a.outputSamplingFrequency || a.samplingFrequency || 48000);
+  const baseSr = Math.round(a.samplingFrequency || 48000);
+  const ch = Math.max(1, a.channels || 2);
+  const candidates = [];
+
+  if(id === "A_PCM/INT/LIT" || id === "A_PCM/INT/BIG" || id === "A_PCM/FLOAT/IEEE"){
+    return {
+      label: friendlyCodecName(id), codecId: id, isPcm: true,
+      pcmInfo: { codecId: id, sampleRate: sr, channels: ch, bitDepth: a.bitDepth || (id === "A_PCM/FLOAT/IEEE" ? 32 : 16) },
+      candidates: []
+    };
+  }
+
+  if(id === "A_AAC" || id.startsWith("A_AAC/")){
+    let aot = 2;
+    if(cp && cp.length >= 2) aot = (cp[0] >> 3) & 0x1F;
+    else if(id.includes("SBR")) aot = 5;
+    const asc = (cp && cp.length >= 2) ? cp : synthesizeAacAsc(baseSr, ch, aot);
+    const codecs = [`mp4a.40.${aot || 2}`];
+    if(aot !== 2) codecs.push("mp4a.40.2");
+    for(const c of codecs){
+      candidates.push({ codec: c, sampleRate: baseSr, numberOfChannels: ch, description: asc });
+      if(sr !== baseSr) candidates.push({ codec: c, sampleRate: sr, numberOfChannels: ch, description: asc });
+      candidates.push({ codec: c, sampleRate: sr, numberOfChannels: ch });
+    }
+  }else if(id === "A_OPUS"){
+    const opusCh = (cp && cp.length >= 10) ? cp[9] : ch;
+    if(cp && cp.length >= 19){
+      candidates.push({ codec: "opus", sampleRate: 48000, numberOfChannels: opusCh, description: cp });
+    }
+    candidates.push({ codec: "opus", sampleRate: 48000, numberOfChannels: opusCh });
+  }else if(id === "A_MPEG/L3"){
+    candidates.push({ codec: "mp3", sampleRate: sr, numberOfChannels: ch });
+  }else if(id === "A_VORBIS"){
+    if(cp && cp.length > 0) candidates.push({ codec: "vorbis", sampleRate: sr, numberOfChannels: ch, description: cp });
+    candidates.push({ codec: "vorbis", sampleRate: sr, numberOfChannels: ch });
+  }else if(id === "A_FLAC"){
+    if(cp && cp.length > 0) candidates.push({ codec: "flac", sampleRate: sr, numberOfChannels: ch, description: cp });
+    candidates.push({ codec: "flac", sampleRate: sr, numberOfChannels: ch });
+  }else if(id === "A_AC3"){
+    candidates.push({ codec: "ac-3", sampleRate: sr, numberOfChannels: ch });
+    candidates.push({ codec: "mp4a.a5", sampleRate: sr, numberOfChannels: ch });
+  }else if(id === "A_EAC3"){
+    candidates.push({ codec: "ec-3", sampleRate: sr, numberOfChannels: ch });
+    candidates.push({ codec: "mp4a.a6", sampleRate: sr, numberOfChannels: ch });
+  }else if(id === "A_DTS" || id.startsWith("A_DTS/")){
+    for(const c of ["dtsc", "dtsx", "dts+", "dts-"]){
+      candidates.push({ codec: c, sampleRate: sr, numberOfChannels: ch });
+    }
+  }else if(id === "A_TRUEHD" || id === "A_MLP"){
+    candidates.push({ codec: "mlpa", sampleRate: sr, numberOfChannels: ch });
+  }else if(id === "A_ALAC"){
+    if(cp && cp.length > 0) candidates.push({ codec: "alac", sampleRate: sr, numberOfChannels: ch, description: cp });
+  }
+
+  return { label: friendlyCodecName(id), codecId: id, isPcm: false, candidates };
+}
+
+async function probeVideoSupport(track){
+  const info = buildVideoDecoderCandidates(track);
+  if(typeof VideoDecoder === "undefined" || typeof EncodedVideoChunk === "undefined"){
+    return { supported: false, noWebCodecs: true, info, config: null };
+  }
+  for(const cand of info.candidates){
+    try{
+      const res = await VideoDecoder.isConfigSupported(cand);
+      if(res && res.supported) return { supported: true, noWebCodecs: false, info, config: res.config || cand };
+    }catch(e){ /* try next candidate */ }
+  }
+  return { supported: false, noWebCodecs: false, info, config: null };
+}
+
+async function probeAudioSupport(track){
+  const info = buildAudioDecoderCandidates(track);
+  if(info.isPcm) return { supported: true, isPcm: true, info, config: info.pcmInfo };
+  if(typeof AudioDecoder === "undefined" || typeof EncodedAudioChunk === "undefined"){
+    return { supported: false, isPcm: false, noWebCodecs: true, info, config: null };
+  }
+  for(const cand of info.candidates){
+    try{
+      const res = await AudioDecoder.isConfigSupported(cand);
+      if(res && res.supported) return { supported: true, isPcm: false, info, config: res.config || cand };
+    }catch(e){ /* try next */ }
+  }
+  return { supported: false, isPcm: false, info, config: null };
+}
+
+/* Format audio track label for UI selector */
+function formatAudioTrackLabel(track, supported){
+  const parts = [];
+  if(track.language && track.language !== "und") parts.push(track.language.toUpperCase());
+  if(track.name) parts.push(track.name);
+  const ch = track.audio ? track.audio.channels : 0;
+  const chStr = ch === 6 ? "5.1" : ch === 8 ? "7.1" : ch === 2 ? "2.0" : ch === 1 ? "Mono" : (ch ? ch + "ch" : "");
+  parts.push(friendlyCodecName(track.codecId) + (chStr ? " " + chStr : ""));
+  if(!supported) parts.push("(unsupported)");
+  return "#" + track.trackNumber + " · " + parts.join(" · ");
+}
+
+function formatSubtitleTrackLabel(track){
+  const parts = [];
+  if(track.language && track.language !== "und") parts.push(track.language.toUpperCase());
+  if(track.name) parts.push(track.name);
+  parts.push(friendlyCodecName(track.codecId));
+  return "#" + track.trackNumber + " · " + parts.join(" · ");
+}
+
+function summarizeDemuxerMeta(demuxer){
+  const vTracks = demuxer.tracks.filter(t => t.trackType === 1);
+  const aTracks = demuxer.tracks.filter(t => t.trackType === 2);
+  const sTracks = demuxer.tracks.filter(t => t.trackType === 17);
+  const parts = [];
+  if(vTracks.length){
+    const vt = vTracks[0];
+    const dims = (vt.video && vt.video.pixelWidth && vt.video.pixelHeight) ? ` ${vt.video.pixelWidth}×${vt.video.pixelHeight}` : "";
+    parts.push({ label: "Video", value: friendlyCodecName(vt.codecId) + dims });
+  }
+  if(aTracks.length){
+    const list = aTracks.map(t => friendlyCodecName(t.codecId) + (t.language && t.language !== "und" ? ` (${t.language})` : "")).join(", ");
+    parts.push({ label: "Audio", value: list });
+  }else{
+    parts.push({ label: "Audio", value: "none" });
+  }
+  if(sTracks.length){
+    const list = sTracks.map(t => {
+      const lang = t.language && t.language !== "und" ? t.language : ("#" + t.trackNumber);
+      return `${lang} (${friendlyCodecName(t.codecId)})`;
+    }).join(", ");
+    parts.push({ label: "Subtitles", value: list });
+  }
+  return parts;
+}
+</script>
+<script>
+"use strict";
+/* ============================================================
+   MkvPlayer — WebCodecs VideoDecoder + AudioDecoder + WebAudio
+   Clock, bounded decode-ahead backpressure, seeking, B-frame
+   reordering, multi-track audio switching, and text subtitles.
+   ============================================================ */
+function audioDataToAudioBuffer(audioData, ctx){
+  const frames = audioData.numberOfFrames;
+  const chCount = audioData.numberOfChannels;
+  const sr = audioData.sampleRate;
+  const fmt = audioData.format || "f32-planar";
+  const ab = ctx.createBuffer(chCount, frames, sr);
+
+  if(fmt === "f32-planar"){
+    for(let ch = 0; ch < chCount; ch++){
+      audioData.copyTo(ab.getChannelData(ch), { planeIndex: ch });
+    }
+  }else if(fmt === "f32"){
+    const inter = new Float32Array(frames * chCount);
+    audioData.copyTo(inter, { planeIndex: 0 });
+    for(let ch = 0; ch < chCount; ch++){
+      const dst = ab.getChannelData(ch);
+      for(let i = 0; i < frames; i++) dst[i] = inter[i * chCount + ch];
+    }
+  }else if(fmt === "s16-planar"){
+    const tmp = new Int16Array(frames);
+    for(let ch = 0; ch < chCount; ch++){
+      audioData.copyTo(tmp, { planeIndex: ch });
+      const dst = ab.getChannelData(ch);
+      for(let i = 0; i < frames; i++) dst[i] = tmp[i] / 32768;
+    }
+  }else if(fmt === "s16"){
+    const inter = new Int16Array(frames * chCount);
+    audioData.copyTo(inter, { planeIndex: 0 });
+    for(let ch = 0; ch < chCount; ch++){
+      const dst = ab.getChannelData(ch);
+      for(let i = 0; i < frames; i++) dst[i] = inter[i * chCount + ch] / 32768;
+    }
+  }else if(fmt === "s32-planar"){
+    const tmp = new Int32Array(frames);
+    for(let ch = 0; ch < chCount; ch++){
+      audioData.copyTo(tmp, { planeIndex: ch });
+      const dst = ab.getChannelData(ch);
+      for(let i = 0; i < frames; i++) dst[i] = tmp[i] / 2147483648;
+    }
+  }else if(fmt === "s32"){
+    const inter = new Int32Array(frames * chCount);
+    audioData.copyTo(inter, { planeIndex: 0 });
+    for(let ch = 0; ch < chCount; ch++){
+      const dst = ab.getChannelData(ch);
+      for(let i = 0; i < frames; i++) dst[i] = inter[i * chCount + ch] / 2147483648;
+    }
+  }else if(fmt === "u8-planar"){
+    const tmp = new Uint8Array(frames);
+    for(let ch = 0; ch < chCount; ch++){
+      audioData.copyTo(tmp, { planeIndex: ch });
+      const dst = ab.getChannelData(ch);
+      for(let i = 0; i < frames; i++) dst[i] = (tmp[i] - 128) / 128;
+    }
+  }else if(fmt === "u8"){
+    const inter = new Uint8Array(frames * chCount);
+    audioData.copyTo(inter, { planeIndex: 0 });
+    for(let ch = 0; ch < chCount; ch++){
+      const dst = ab.getChannelData(ch);
+      for(let i = 0; i < frames; i++) dst[i] = (inter[i * chCount + ch] - 128) / 128;
+    }
+  }else{
+    /* Fallback: ask copyTo for f32-planar */
+    for(let ch = 0; ch < chCount; ch++){
+      audioData.copyTo(ab.getChannelData(ch), { planeIndex: ch, format: "f32-planar" });
+    }
+  }
+  return ab;
+}
+
+function decodePcmToAudioBuffer(data, pcmInfo, ctx){
+  const chCount = pcmInfo.channels || 2;
+  const sr = pcmInfo.sampleRate || 48000;
+  const bd = pcmInfo.bitDepth || 16;
+  const bytesPerSample = Math.max(1, bd >> 3);
+  const frames = Math.floor(data.byteLength / (bytesPerSample * chCount));
+  if(frames <= 0) return null;
+  const ab = ctx.createBuffer(chCount, frames, sr);
+  const dv = new DataView(data.buffer, data.byteOffset, data.byteLength);
+  const le = pcmInfo.codecId !== "A_PCM/INT/BIG";
+  const isFloat = pcmInfo.codecId === "A_PCM/FLOAT/IEEE";
+
+  for(let ch = 0; ch < chCount; ch++){
+    const dst = ab.getChannelData(ch);
+    for(let i = 0; i < frames; i++){
+      const off = (i * chCount + ch) * bytesPerSample;
+      if(isFloat && bd === 32) dst[i] = dv.getFloat32(off, true);
+      else if(isFloat && bd === 64) dst[i] = dv.getFloat64(off, true);
+      else if(bd === 16) dst[i] = dv.getInt16(off, le) / 32768;
+      else if(bd === 24){
+        let v = le
+          ? (data[off] | (data[off+1]<<8) | (data[off+2]<<16))
+          : ((data[off]<<16) | (data[off+1]<<8) | data[off+2]);
+        if(v & 0x800000) v |= ~0xFFFFFF;
+        dst[i] = v / 8388608;
+      }else if(bd === 32) dst[i] = dv.getInt32(off, le) / 2147483648;
+      else dst[i] = (data[off] - 128) / 128;
+    }
+  }
+  return ab;
+}
+
+/* Strip basic HTML/SRT/ASS markup safely to plain text */
+function cleanSubtitleText(raw, codecId){
+  let text = String(raw || "");
+  if(codecId === "S_TEXT/ASS" || codecId === "S_TEXT/SSA"){
+    /* Matroska ASS block format: ReadOrder,Layer,Style,Name,MarginL,MarginR,MarginV,Effect,Text */
+    let commaCount = 0, idx = 0;
+    while(idx < text.length && commaCount < 8){
+      if(text.charCodeAt(idx) === 44) commaCount++;
+      idx++;
+    }
+    if(commaCount === 8) text = text.slice(idx);
+    text = text.replace(/\{[^}]*\}/g, "").replace(/\\N|\\n/g, "\n").replace(/\\h/g, " ");
+  }else{
+    text = text.replace(/<[^>]+>/g, "");
+  }
+  return text.replace(/\r\n/g, "\n").replace(/\r/g, "\n").trim();
+}
+
+/* Detect IDR keyframe inside AVCC/HVCC bitstream if muxer omitted keyframe flag */
+function sniffKeyframeInBitstream(data, codecId, codecPrivate){
+  if(!data || data.length < 5) return false;
+  let nalLenSize = 4;
+  if(codecId === "V_MPEG4/ISO/AVC" && codecPrivate && codecPrivate.length >= 5){
+    nalLenSize = (codecPrivate[4] & 0x03) + 1;
+  }else if(codecId === "V_MPEGH/ISO/HEVC" && codecPrivate && codecPrivate.length >= 22){
+    nalLenSize = (codecPrivate[21] & 0x03) + 1;
+  }else return false;
+
+  let pos = 0;
+  while(pos + nalLenSize + 1 <= data.length){
+    let sz = 0;
+    for(let i = 0; i < nalLenSize; i++) sz = sz * 256 + data[pos + i];
+    pos += nalLenSize;
+    if(sz <= 0 || pos + sz > data.length) break;
+    const hdr = data[pos];
+    if(codecId === "V_MPEG4/ISO/AVC"){
+      const nalu = hdr & 0x1F;
+      if(nalu === 5) return true; // IDR slice
+    }else if(codecId === "V_MPEGH/ISO/HEVC"){
+      const nalu = (hdr >> 1) & 0x3F;
+      if(nalu >= 16 && nalu <= 21) return true; // BLA / IDR / CRA
+    }
+    pos += sz;
+  }
+  return false;
+}
+
+class MkvPlayer {
+  constructor(file, existingDemuxer){
+    this.file = file;
+    this.demuxer = existingDemuxer || null;
+    this.destroyed = false;
+
+    this.videoTrack = null;
+    this.videoConfig = null;
+    this.videoDecoder = null;
+    this.videoCodecDesc = "";
+
+    this.audioTracksInfo = [];   // [{ track, probe }]
+    this.activeAudio = null;     // { track, probe }
+    this.audioDecoder = null;
+
+    this.subtitleTracks = [];
+    this.activeSubTrackNum = 0;  // 0 = off
+    this.subCues = new Map();    // trackNumber -> [{ start, end, text }]
+    this.lastSubRendered = "";
+
+    /* Bounded queues */
+    this.decodedVideoQueue = []; // sorted [{ frame: VideoFrame, time: sec }]
+    this.pendingAudioQueue = []; // sorted [{ buffer: AudioBuffer, time: sec, duration: sec }]
+    this.activeAudioNodes = new Set();
+
+    /* WebAudio */
+    this.audioCtx = null;
+    this.gainNode = null;
+    this.nextAudioCtxTime = 0;
+
+    /* Clock & playback state */
+    this.clockPausedMedia = 0;
+    this.clockAnchorMedia = 0;
+    this.clockAnchorRef = 0;
+    this.clockUsingAudioCtx = false;
+    this.firstFrameTime = null;
+    this.lastPresentedTime = 0;
+    this.eofDemux = false;
+    this.eofFlushed = false;
+    this.eofReached = false;
+
+    /* Pump & seek control */
+    this.pumping = false;
+    this.waitingForVideoKeyframe = true;
+    this.seekSerial = 0;
+    this.seekingActive = false;
+    this.seekTarget = -1;
+    this.seekDiscardBefore = -1;
+    this.seekFallbackFrame = null;
+    this.seekFallbackTime = -1;
+    this.seekResolve = null;
+    this.stalledSince = 0;
+  }
+
+  async open(){
+    if(!this.demuxer){
+      this.demuxer = new MatroskaDemuxer(this.file);
+      await this.demuxer.open();
+    }
+    if(this.destroyed) return;
+
+    /* Select video track (prefer default enabled video track) */
+    const vTracks = this.demuxer.tracks.filter(t => t.trackType === 1 && t.flagEnabled);
+    const vTrack = vTracks.find(t => t.flagDefault) || vTracks[0] || this.demuxer.tracks.find(t => t.trackType === 1);
+    if(!vTrack){
+      const aTracks = this.demuxer.tracks.filter(t => t.trackType === 2);
+      const aList = aTracks.map(t => friendlyCodecName(t.codecId)).join(", ");
+      throw new Error(
+        aTracks.length
+          ? `This Matroska file contains audio only (${aList}) and no video track — nothing to interpolate.`
+          : "This Matroska file contains no video track."
+      );
+    }
+    this.videoTrack = vTrack;
+    this.demuxer._rebuildKeyframeIndex(vTrack.trackNumber);
+
+    /* Probe video support via WebCodecs */
+    const vProbe = await probeVideoSupport(vTrack);
+    if(this.destroyed) return;
+    if(!vProbe.supported){
+      if(vProbe.noWebCodecs){
+        throw new Error(
+          `Your browser doesn't support WebCodecs, which is required to decode MKV files offline (detected video: ${vProbe.info.label} · ${vTrack.codecId}). ` +
+          `Update to iOS/Safari 16.4+ or use desktop Chrome/Edge, or remux to MP4.`
+        );
+      }
+      const triedCodec = vProbe.info.candidates[0] ? ` · ${vProbe.info.candidates[0].codec}` : "";
+      throw new Error(
+        `This MKV uses ${vProbe.info.label} (${vTrack.codecId}${triedCodec}), which this browser/device cannot decode via WebCodecs. ` +
+        `Try desktop Chrome/Edge, or remux/transcode the video to MP4 (H.264).`
+      );
+    }
+    this.videoConfig = vProbe.config;
+    this.videoCodecDesc = `${vProbe.info.label} (${vProbe.config.codec})`;
+
+    /* Probe all audio tracks */
+    const aTracks = this.demuxer.tracks.filter(t => t.trackType === 2);
+    this.audioTracksInfo = [];
+    for(const at of aTracks){
+      const ap = await probeAudioSupport(at);
+      if(this.destroyed) return;
+      this.audioTracksInfo.push({ track: at, probe: ap });
+    }
+
+    /* Choose default/first supported audio track */
+    const defaultAudio = this.audioTracksInfo.find(x => x.track.flagDefault) || this.audioTracksInfo[0] || null;
+    const supportedList = this.audioTracksInfo.filter(x => x.probe.supported);
+    if(defaultAudio && defaultAudio.probe.supported){
+      this.activeAudio = defaultAudio;
+    }else if(supportedList.length > 0){
+      this.activeAudio = supportedList[0];
+      if(defaultAudio){
+        showWarn(
+          `Default audio track #${defaultAudio.track.trackNumber} (${defaultAudio.probe.info.label} · ${defaultAudio.track.codecId}) ` +
+          `cannot be decoded by this browser. Automatically switched to track #${this.activeAudio.track.trackNumber} (${this.activeAudio.probe.info.label}).`
+        );
+      }
+    }else{
+      this.activeAudio = null;
+      if(this.audioTracksInfo.length > 0){
+        const failedDesc = this.audioTracksInfo
+          .map(x => `${x.probe.info.label} (${x.track.codecId})`)
+          .join(", ");
+        showWarn(
+          `Audio codec not supported by this browser: ${failedDesc}. Video will still play without sound.`
+        );
+      }
+    }
+
+    /* Detect subtitle tracks */
+    this.subtitleTracks = this.demuxer.tracks.filter(t => t.trackType === 17);
+    this.activeSubTrackNum = 0;
+    const firstTextSub = this.subtitleTracks.find(t =>
+      t.codecId === "S_TEXT/UTF8" || t.codecId === "S_TEXT/WEBVTT" || t.codecId === "S_TEXT/ASS" || t.codecId === "S_TEXT/SSA"
+    );
+    if(firstTextSub && firstTextSub.flagDefault) this.activeSubTrackNum = firstTextSub.trackNumber;
+
+    /* Set source dimensions & duration */
+    const v = vTrack.video || {};
+    const dispW = (v.displayUnit === 0 && v.displayWidth > 0 && v.displayHeight > 0) ? v.displayWidth : (v.pixelWidth || 1280);
+    const dispH = (v.displayUnit === 0 && v.displayWidth > 0 && v.displayHeight > 0) ? v.displayHeight : (v.pixelHeight || 720);
+    S.duration = this.demuxer.durationSec || 0;
+    if(vTrack.defaultDuration > 0){
+      const est = vTrack.defaultDuration / 1e9;
+      if(est > 0.005 && est < 0.25) S.frameInterval = est;
+    }
+    setSourceDims(dispW, dispH);
+
+    /* Init WebAudio context */
+    this._ensureAudioCtx();
+
+    /* Create decoders */
+    this._initVideoDecoder();
+    if(this.activeAudio && !this.activeAudio.probe.isPcm) this._initAudioDecoder();
+
+    /* Populate audio & subtitle selectors and status UI */
+    this._updateTrackSelectorsUI();
+    this._updateStatusLine();
+
+    /* Decode initial frames at t=0 so the first frame is ready immediately */
+    this.demuxer._resetStreamAt(this.demuxer.firstClusterOffset >= 0 ? this.demuxer.firstClusterOffset : 0);
+    this.waitingForVideoKeyframe = true;
+    await this._primeInitialFrame();
+  }
+
+  _ensureAudioCtx(){
+    if(this.audioCtx) return;
+    try{
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if(!AC) return;
+      this.audioCtx = new AC();
+      this.gainNode = this.audioCtx.createGain();
+      this.gainNode.connect(this.audioCtx.destination);
+      this.setVolume(S.volume, S.muted);
+    }catch(e){ this.audioCtx = null; }
+  }
+
+  _initVideoDecoder(){
+    if(this.videoDecoder){
+      try{ if(this.videoDecoder.state !== "closed") this.videoDecoder.close(); }catch(e){}
+      this.videoDecoder = null;
+    }
+    const serialAtCreate = this.seekSerial;
+    this.videoDecoder = new VideoDecoder({
+      output: vf => this._onVideoFrame(vf),
+      error: err => {
+        if(this.destroyed) return;
+        console.error("VideoDecoder error:", err);
+        if(this.seekSerial === serialAtCreate){
+          showError(`Video decoder failed for ${this.videoCodecDesc}: ${err && err.message ? err.message : "decode error"}. The file may be corrupted or use an unsupported profile.`);
+          pausePlayback();
+        }
+      }
+    });
+    this.videoDecoder.configure(this.videoConfig);
+  }
+
+  _initAudioDecoder(){
+    if(this.audioDecoder){
+      try{ if(this.audioDecoder.state !== "closed") this.audioDecoder.close(); }catch(e){}
+      this.audioDecoder = null;
+    }
+    if(!this.activeAudio || this.activeAudio.probe.isPcm) return;
+    this.audioDecoder = new AudioDecoder({
+      output: ad => this._onAudioData(ad),
+      error: err => {
+        if(this.destroyed) return;
+        console.warn("AudioDecoder error:", err);
+        const failed = this.activeAudio;
+        try{ if(this.audioDecoder && this.audioDecoder.state !== "closed") this.audioDecoder.close(); }catch(e){}
+        this.audioDecoder = null;
+        this.activeAudio = null;
+        if(failed){
+          showWarn(`Audio decoding failed for ${failed.probe.info.label} (${failed.track.codecId}) — continuing video playback without audio.`);
+          this._updateStatusLine();
+        }
+      }
+    });
+    this.audioDecoder.configure(this.activeAudio.probe.config);
+  }
+
+  _onVideoFrame(vf){
+    if(this.destroyed){ try{ vf.close(); }catch(e){} return; }
+    const pts = (vf.timestamp || 0) / 1e6;
+
+    /* Update dimensions if coded/display dims differ from header */
+    const dw = vf.displayWidth || vf.codedWidth || 0;
+    const dh = vf.displayHeight || vf.codedHeight || 0;
+    if(this.firstFrameTime === null && dw > 0 && dh > 0 && S.sourceW === 1280 && S.sourceH === 720 && (dw !== 1280 || dh !== 720)){
+      setSourceDims(dw, dh);
+    }
+
+    /* Discard frames before seek target while keeping nearest prior frame as fallback */
+    if(this.seekDiscardBefore >= 0){
+      if(pts < this.seekDiscardBefore - 0.015){
+        if(this.seekFallbackFrame){ try{ this.seekFallbackFrame.close(); }catch(e){} }
+        this.seekFallbackFrame = vf;
+        this.seekFallbackTime = pts;
+        return;
+      }
+      /* Reached target! Discard fallback and clear seek filter */
+      if(this.seekFallbackFrame){ try{ this.seekFallbackFrame.close(); }catch(e){} this.seekFallbackFrame = null; }
+      this.seekDiscardBefore = -1;
+    }
+
+    /* Insert in presentation order (handles B-frame reordering cleanly) */
+    const item = { frame: vf, time: pts };
+    const q = this.decodedVideoQueue;
+    if(q.length === 0 || pts >= q[q.length - 1].time){
+      q.push(item);
+    }else{
+      let i = q.length - 1;
+      while(i > 0 && q[i - 1].time > pts) i--;
+      q.splice(i, 0, item);
+    }
+
+    if(this.firstFrameTime === null) this.firstFrameTime = pts;
+    if(this.seekResolve){
+      const fn = this.seekResolve;
+      this.seekResolve = null;
+      fn();
+    }
+  }
+
+  _onAudioData(ad){
+    try{
+      if(this.destroyed || !this.audioCtx) return;
+      const pts = (ad.timestamp || 0) / 1e6;
+      const dur = (ad.duration || (ad.numberOfFrames / Math.max(ad.sampleRate, 1) * 1e6)) / 1e6;
+      if(this.seekTarget >= 0 && pts + dur < this.seekTarget - 0.02) return;
+      const ab = audioDataToAudioBuffer(ad, this.audioCtx);
+      this._pushAudioBuffer(ab, pts, ab.duration);
+    }catch(e){
+      console.warn("AudioData conversion error:", e);
+    }finally{
+      try{ ad.close(); }catch(e){}
+    }
+  }
+
+  _pushAudioBuffer(buffer, time, duration){
+    const q = this.pendingAudioQueue;
+    const item = { buffer, time, duration };
+    if(q.length === 0 || time >= q[q.length - 1].time) q.push(item);
+    else{
+      let i = q.length - 1;
+      while(i > 0 && q[i - 1].time > time) i--;
+      q.splice(i, 0, item);
+    }
+    while(q.length > 180) q.shift();
+  }
+
+  _pendingAudioDuration(){
+    let total = 0;
+    for(const a of this.pendingAudioQueue) total += a.duration;
+    return total;
+  }
+
+  async _primeInitialFrame(){
+    this.seekTarget = 0;
+    this.seekDiscardBefore = -1;
+    await this._pumpUntil(1, 2000);
+    if(this.decodedVideoQueue.length > 0){
+      const first = this.decodedVideoQueue.shift();
+      this.clockPausedMedia = Math.max(0, first.time);
+      this.clockAnchorMedia = this.clockPausedMedia;
+      this.lastPresentedTime = first.time;
+      try{ captureFrame(first.frame, first.time, true); }
+      finally{ try{ first.frame.close(); }catch(e){} }
+    }
+    this.seekTarget = -1;
+    this._kickPump();
+  }
+
+  async _pumpUntil(minFrames, timeoutMs){
+    const serial = this.seekSerial;
+    const deadline = performance.now() + timeoutMs;
+    while(!this.destroyed && this.seekSerial === serial && this.decodedVideoQueue.length < minFrames && performance.now() < deadline){
+      await this._pumpStep(serial);
+      if(this.eofDemux){
+        await this._flushDecoders(serial);
+        break;
+      }
+      if(this.decodedVideoQueue.length < minFrames){
+        await new Promise(r => setTimeout(r, 4));
+      }
+    }
+  }
+
+  _kickPump(){
+    if(this.pumping || this.destroyed || this.eofDemux || this.seekingActive) return;
+    const vQueued = this.decodedVideoQueue.length + (this.videoDecoder && this.videoDecoder.state === "configured" ? this.videoDecoder.decodeQueueSize : 0);
+    const needVideo = vQueued < 7;
+    const needAudio = !!this.activeAudio && this._pendingAudioDuration() < 0.7 &&
+      (!this.audioDecoder || this.audioDecoder.decodeQueueSize < 12);
+    if(!needVideo && !needAudio) return;
+
+    this.pumping = true;
+    const serial = this.seekSerial;
+    this._pumpLoop(serial).finally(()=>{ this.pumping = false; });
+  }
+
+  async _pumpLoop(serial){
+    let steps = 0;
+    while(!this.destroyed && this.seekSerial === serial && !this.eofDemux && !this.seekingActive && steps++ < 40){
+      const vDecodeQ = (this.videoDecoder && this.videoDecoder.state === "configured") ? this.videoDecoder.decodeQueueSize : 0;
+      const aDecodeQ = (this.audioDecoder && this.audioDecoder.state === "configured") ? this.audioDecoder.decodeQueueSize : 0;
+      /* Strict backpressure so iOS/Safari VideoFrame pool never exhausts */
+      if(this.decodedVideoQueue.length >= 4 || vDecodeQ >= 6) break;
+      if(this.activeAudio && aDecodeQ >= 16 && this.decodedVideoQueue.length >= 2) break;
+      const ok = await this._pumpStep(serial);
+      if(!ok) break;
+    }
+    if(!this.destroyed && this.seekSerial === serial && this.eofDemux && !this.eofFlushed){
+      await this._flushDecoders(serial);
+    }
+  }
+
+  async _pumpStep(serial){
+    if(this.destroyed || this.seekSerial !== serial || this.eofDemux) return false;
+    const pkt = await this.demuxer.nextPacket(this.videoTrack.trackNumber);
+    if(this.destroyed || this.seekSerial !== serial) return false;
+    if(!pkt){
+      this.eofDemux = true;
+      return false;
+    }
+
+    if(pkt.pts > S.duration && isFinite(pkt.pts)) S.duration = pkt.pts;
+
+    if(pkt.trackNumber === this.videoTrack.trackNumber){
+      let isKey = pkt.isKeyframe;
+      if(this.waitingForVideoKeyframe && !isKey){
+        if(sniffKeyframeInBitstream(pkt.data, this.videoTrack.codecId, this.videoTrack.codecPrivate)){
+          isKey = true;
+        }else{
+          return true; // skip delta frames until keyframe
+        }
+      }
+      this.waitingForVideoKeyframe = false;
+      if(this.videoDecoder && this.videoDecoder.state === "configured"){
+        try{
+          const chunk = new EncodedVideoChunk({
+            type: isKey ? "key" : "delta",
+            timestamp: Math.round(pkt.pts * 1e6),
+            duration: pkt.duration > 0 ? Math.round(pkt.duration * 1e6) : undefined,
+            data: pkt.data
+          });
+          this.videoDecoder.decode(chunk);
+        }catch(e){
+          console.warn("Video decode chunk error:", e);
+        }
+      }
+    }else if(this.activeAudio && pkt.trackNumber === this.activeAudio.track.trackNumber){
+      if(this.activeAudio.probe.isPcm){
+        if(this.audioCtx){
+          const ab = decodePcmToAudioBuffer(pkt.data, this.activeAudio.probe.config, this.audioCtx);
+          if(ab && !(this.seekTarget >= 0 && pkt.pts + ab.duration < this.seekTarget - 0.02)){
+            this._pushAudioBuffer(ab, pkt.pts, ab.duration);
+          }
+        }
+      }else if(this.audioDecoder && this.audioDecoder.state === "configured"){
+        try{
+          const chunk = new EncodedAudioChunk({
+            type: "key",
+            timestamp: Math.round(pkt.pts * 1e6),
+            duration: pkt.duration > 0 ? Math.round(pkt.duration * 1e6) : undefined,
+            data: pkt.data
+          });
+          this.audioDecoder.decode(chunk);
+        }catch(e){ /* ignore bad audio frame */ }
+      }
+    }else if(pkt.trackType === 17){
+      /* Collect text subtitles non-blockingly */
+      try{
+        const tr = this.demuxer.tracksByNumber.get(pkt.trackNumber);
+        if(tr && (tr.codecId === "S_TEXT/UTF8" || tr.codecId === "S_TEXT/WEBVTT" || tr.codecId === "S_TEXT/ASS" || tr.codecId === "S_TEXT/SSA")){
+          const raw = UTF8_DECODER.decode(pkt.data);
+          const clean = cleanSubtitleText(raw, tr.codecId);
+          if(clean){
+            const end = pkt.pts + (pkt.duration > 0 ? pkt.duration : 3.5);
+            let arr = this.subCues.get(pkt.trackNumber);
+            if(!arr){ arr = []; this.subCues.set(pkt.trackNumber, arr); }
+            if(arr.length === 0 || arr[arr.length - 1].start !== pkt.pts || arr[arr.length - 1].text !== clean){
+              arr.push({ start: pkt.pts, end, text: clean });
+              if(arr.length > 2000) arr.shift();
+            }
+          }
+        }
+      }catch(e){ /* subtitles must never block playback */ }
+    }
+    return true;
+  }
+
+  async _flushDecoders(serial){
+    if(this.eofFlushed || this.destroyed || this.seekSerial !== serial) return;
+    this.eofFlushed = true;
+    try{
+      if(this.videoDecoder && this.videoDecoder.state === "configured") await this.videoDecoder.flush();
+    }catch(e){}
+    try{
+      if(this.audioDecoder && this.audioDecoder.state === "configured") await this.audioDecoder.flush();
+    }catch(e){}
+  }
+
+  /* ---------------- Clock & A/V sync ---------------- */
+  _refNow(){
+    if(this.audioCtx && this.audioCtx.state === "running"){
+      if(!this.clockUsingAudioCtx && S.playing){
+        /* Smoothly hand off from performance.now() to AudioContext clock */
+        const cur = this.clockAnchorMedia + (performance.now() / 1000 - this.clockAnchorRef) * S.rate;
+        this.clockAnchorMedia = cur;
+        this.clockAnchorRef = this.audioCtx.currentTime;
+        this.clockUsingAudioCtx = true;
+      }
+      return this.audioCtx.currentTime;
+    }
+    if(this.clockUsingAudioCtx && S.playing){
+      const cur = this.clockPausedMedia;
+      this.clockAnchorMedia = cur;
+      this.clockAnchorRef = performance.now() / 1000;
+      this.clockUsingAudioCtx = false;
+    }
+    return performance.now() / 1000;
+  }
+
+  _anchorClock(mediaTime){
+    const useAudio = !!(this.audioCtx && this.audioCtx.state === "running");
+    this.clockUsingAudioCtx = useAudio;
+    this.clockAnchorRef = useAudio ? this.audioCtx.currentTime : (performance.now() / 1000);
+    this.clockAnchorMedia = mediaTime;
+    this.clockPausedMedia = mediaTime;
+  }
+
+  getClockTime(){
+    if(!S.playing) return this.clockPausedMedia;
+    const ref = this._refNow();
+    const t = this.clockAnchorMedia + (ref - this.clockAnchorRef) * S.rate;
+    this.clockPausedMedia = t;
+    return t;
+  }
+
+  getDisplayTime(){
+    const t = this.getClockTime();
+    return S.duration > 0 ? clamp(t, 0, S.duration) : Math.max(0, t);
+  }
+
+  /* ---------------- Playback controls ---------------- */
+  play(){
+    if(this.destroyed) return;
+    this._ensureAudioCtx();
+    if(this.audioCtx && this.audioCtx.state === "suspended"){
+      this.audioCtx.resume().catch(()=>{});
+    }
+    if(this.eofReached){
+      this.eofReached = false;
+      this.seek(0).then(()=>{ if(!this.destroyed && S.playing) this._anchorClock(0); });
+    }
+    this._anchorClock(this.clockPausedMedia);
+    this.nextAudioCtxTime = 0;
+    S.playing = true;
+    setPlayingUI();
+    this._kickPump();
+  }
+
+  pause(){
+    this.clockPausedMedia = this.getClockTime();
+    S.playing = false;
+    this._stopScheduledAudio();
+    setPlayingUI();
+  }
+
+  setRate(rate){
+    const cur = this.getClockTime();
+    S.rate = rate;
+    if(S.playing){
+      this._stopScheduledAudio();
+      this._anchorClock(cur);
+      this.nextAudioCtxTime = 0;
+    }
+  }
+
+  setVolume(vol, muted){
+    if(this.audioCtx && this.gainNode){
+      const v = muted ? 0 : clamp(vol, 0, 1);
+      this.gainNode.gain.setTargetAtTime(v, this.audioCtx.currentTime, 0.02);
+    }
+  }
+
+  _stopScheduledAudio(){
+    for(const node of this.activeAudioNodes){
+      try{ node.onended = null; node.stop(); node.disconnect(); }catch(e){}
+    }
+    this.activeAudioNodes.clear();
+    this.nextAudioCtxTime = 0;
+  }
+
+  _clearVideoFrames(){
+    for(const item of this.decodedVideoQueue){
+      try{ item.frame.close(); }catch(e){}
+    }
+    this.decodedVideoQueue = [];
+    if(this.seekFallbackFrame){
+      try{ this.seekFallbackFrame.close(); }catch(e){}
+      this.seekFallbackFrame = null;
+    }
+    this.seekFallbackTime = -1;
+  }
+
+  async seek(targetSec){
+    if(this.destroyed) return;
+    const clamped = S.duration > 0 ? clamp(targetSec, 0, Math.max(0, S.duration - 0.02)) : Math.max(0, targetSec);
+    const serial = ++this.seekSerial;
+    this.seekingActive = true;
+    this.eofDemux = false;
+    this.eofFlushed = false;
+    this.eofReached = false;
+
+    this._stopScheduledAudio();
+    this.pendingAudioQueue = [];
+    this._clearVideoFrames();
+    clearQueue();
+
+    /* Reset & reconfigure decoders immediately */
+    try{
+      if(this.videoDecoder && this.videoDecoder.state !== "closed"){
+        this.videoDecoder.reset();
+        this.videoDecoder.configure(this.videoConfig);
+      }else{
+        this._initVideoDecoder();
+      }
+    }catch(e){
+      this._initVideoDecoder();
+    }
+    if(this.activeAudio && !this.activeAudio.probe.isPcm){
+      try{
+        if(this.audioDecoder && this.audioDecoder.state !== "closed"){
+          this.audioDecoder.reset();
+          this.audioDecoder.configure(this.activeAudio.probe.config);
+        }else{
+          this._initAudioDecoder();
+        }
+      }catch(e){
+        this._initAudioDecoder();
+      }
+    }
+
+    await this.demuxer.seekToTime(clamped, this.videoTrack.trackNumber);
+    if(this.destroyed || this.seekSerial !== serial) return;
+
+    this.waitingForVideoKeyframe = true;
+    this.seekTarget = clamped;
+    this.seekDiscardBefore = clamped;
+    this.clockPausedMedia = clamped;
+
+    /* Decode until we reach the frame at/after targetSec (or EOF fallback) */
+    const deadline = performance.now() + 3500;
+    while(!this.destroyed && this.seekSerial === serial && this.decodedVideoQueue.length === 0 && performance.now() < deadline){
+      const ok = await this._pumpStep(serial);
+      if(!ok){
+        await this._flushDecoders(serial);
+        break;
+      }
+      if(this.videoDecoder && this.videoDecoder.decodeQueueSize >= 8){
+        await new Promise(r => setTimeout(r, 4));
+      }
+    }
+    if(this.destroyed || this.seekSerial !== serial) return;
+
+    /* Display seeked frame immediately (even while paused) */
+    let shownFrame = null, shownTime = clamped;
+    if(this.decodedVideoQueue.length > 0){
+      const item = this.decodedVideoQueue.shift();
+      shownFrame = item.frame;
+      shownTime = item.time;
+    }else if(this.seekFallbackFrame){
+      shownFrame = this.seekFallbackFrame;
+      shownTime = this.seekFallbackTime;
+      this.seekFallbackFrame = null;
+    }
+    if(shownFrame){
+      try{ captureFrame(shownFrame, shownTime, true); }
+      finally{ try{ shownFrame.close(); }catch(e){} }
+      this.lastPresentedTime = shownTime;
+    }
+
+    this.seekDiscardBefore = -1;
+    this.seekTarget = -1;
+    this.seekingActive = false;
+    this._anchorClock(clamped);
+    this._updateSubtitleOverlay(clamped);
+    updateSeekUI(true);
+    this._kickPump();
+  }
+
+  async switchAudioTrack(trackNumber){
+    const found = this.audioTracksInfo.find(x => x.track.trackNumber === trackNumber);
+    if(!found) return;
+    if(!found.probe.supported){
+      showWarn(`Audio track #${found.track.trackNumber} (${found.probe.info.label} · ${found.track.codecId}) is not supported by this browser.`);
+      return;
+    }
+    clearWarn();
+    this._stopScheduledAudio();
+    this.pendingAudioQueue = [];
+    if(this.audioDecoder){
+      try{ if(this.audioDecoder.state !== "closed") this.audioDecoder.close(); }catch(e){}
+      this.audioDecoder = null;
+    }
+    this.activeAudio = found;
+    if(!found.probe.isPcm) this._initAudioDecoder();
+    this._updateStatusLine();
+    /* Seek slightly to current timestamp so audio resyncs cleanly from the new track */
+    await this.seek(this.getClockTime());
+  }
+
+  setSubtitleTrack(trackNumber){
+    this.activeSubTrackNum = trackNumber;
+    this._updateSubtitleOverlay(presentationTime());
+  }
+
+  /* ---------------- Per-frame tick called from renderFrame() ---------------- */
+  tick(){
+    if(this.destroyed || this.seekingActive) return;
+
+    const nowMedia = this.getClockTime();
+
+    /* Guard against runaway clock if decoding momentarily lags behind */
+    if(S.playing && this.decodedVideoQueue.length === 0 && !this.eofDemux){
+      const vq = this.videoDecoder && this.videoDecoder.state === "configured" ? this.videoDecoder.decodeQueueSize : 0;
+      if(vq > 0){
+        if(!this.stalledSince) this.stalledSince = performance.now();
+        else if(performance.now() - this.stalledSince > 120){
+          this._anchorClock(this.lastPresentedTime + S.delayCur);
+        }
+      }
+    }else{
+      this.stalledSince = 0;
+    }
+
+    /* Upload due decoded VideoFrames into the existing WebGL2 interpolation pipeline */
+    const feedHorizon = nowMedia + Math.max(0.04, S.frameInterval * 1.5);
+    let fed = 0;
+    while(this.decodedVideoQueue.length > 0 && fed++ < 4){
+      const next = this.decodedVideoQueue[0];
+      const needWarmup = S.entries.length < 3;
+      if(!needWarmup && next.time > feedHorizon) break;
+      this.decodedVideoQueue.shift();
+      try{
+        captureFrame(next.frame, next.time, false);
+        this.lastPresentedTime = next.time;
+      }finally{
+        try{ next.frame.close(); }catch(e){}
+      }
+    }
+
+    /* Schedule WebAudio buffers synchronized with S.delayCur (~1.5-frame interpolation delay) */
+    if(S.playing && this.audioCtx && this.audioCtx.state === "running" && this.pendingAudioQueue.length > 0){
+      const ctxNow = this.audioCtx.currentTime;
+      const schedHorizon = 0.35;
+      while(this.pendingAudioQueue.length > 0){
+        const item = this.pendingAudioQueue[0];
+        const targetCtx = this.clockAnchorRef + (item.time + S.delayCur - this.clockAnchorMedia) / Math.max(S.rate, 0.1);
+        const scaledDur = item.duration / Math.max(S.rate, 0.1);
+
+        /* Drop audio already in the past */
+        if(targetCtx + scaledDur < ctxNow - 0.02){
+          this.pendingAudioQueue.shift();
+          continue;
+        }
+        /* Don't schedule too far ahead so pause/speed/seek stay instant */
+        if(targetCtx > ctxNow + schedHorizon) break;
+
+        this.pendingAudioQueue.shift();
+        let playAt = targetCtx;
+        if(this.nextAudioCtxTime > ctxNow && Math.abs(targetCtx - this.nextAudioCtxTime) < 0.045){
+          playAt = this.nextAudioCtxTime;
+        }else{
+          playAt = Math.max(ctxNow + 0.008, targetCtx);
+        }
+
+        try{
+          const src = this.audioCtx.createBufferSource();
+          src.buffer = item.buffer;
+          src.playbackRate.value = S.rate;
+          src.connect(this.gainNode);
+          this.activeAudioNodes.add(src);
+          src.onended = () => {
+            this.activeAudioNodes.delete(src);
+            try{ src.disconnect(); }catch(e){}
+          };
+          src.start(playAt);
+          this.nextAudioCtxTime = playAt + scaledDur;
+        }catch(e){
+          this.nextAudioCtxTime = 0;
+        }
+      }
+    }
+
+    /* Update subtitle overlay */
+    this._updateSubtitleOverlay(presentationTime());
+
+    /* Check EOF cleanly */
+    if(S.playing && this.eofDemux && this.eofFlushed && this.decodedVideoQueue.length === 0){
+      const endTarget = Math.max(this.lastPresentedTime, S.duration > 0 ? S.duration - 0.05 : 0);
+      if(nowMedia - S.delayCur >= endTarget){
+        if($("loopToggle").checked){
+          this.seek(0);
+        }else{
+          this.eofReached = true;
+          this.pause();
+          updateSeekUI(true);
+        }
+        return;
+      }
+    }
+
+    /* Keep bounded decode-ahead fed */
+    this._kickPump();
+  }
+
+  _updateSubtitleOverlay(t){
+    const box = $("subOverlay");
+    const span = $("subText");
+    if(!this.activeSubTrackNum){
+      if(!box.hidden) box.hidden = true;
+      this.lastSubRendered = "";
+      return;
+    }
+    const cues = this.subCues.get(this.activeSubTrackNum);
+    if(!cues || cues.length === 0){
+      if(!box.hidden) box.hidden = true;
+      this.lastSubRendered = "";
+      return;
+    }
+    let active = [];
+    for(let i = cues.length - 1; i >= 0; i--){
+      const c = cues[i];
+      if(t >= c.start && t <= c.end) active.unshift(c.text);
+      else if(c.end < t - 15) break;
+    }
+    const txt = active.join("\n");
+    if(txt !== this.lastSubRendered){
+      this.lastSubRendered = txt;
+      if(txt){
+        span.textContent = txt;
+        box.hidden = false;
+      }else{
+        box.hidden = true;
+      }
+    }
+  }
+
+  _updateTrackSelectorsUI(){
+    /* Audio track selector (shown when 2+ audio tracks exist) */
+    const aWrap = $("audioTrackSetting");
+    const aSel = $("audioTrackSel");
+    aSel.textContent = "";
+    if(this.audioTracksInfo.length > 1){
+      for(const item of this.audioTracksInfo){
+        const opt = document.createElement("option");
+        opt.value = String(item.track.trackNumber);
+        opt.textContent = formatAudioTrackLabel(item.track, item.probe.supported);
+        if(!item.probe.supported) opt.disabled = true;
+        if(this.activeAudio && this.activeAudio.track.trackNumber === item.track.trackNumber) opt.selected = true;
+        aSel.appendChild(opt);
+      }
+      if(!this.activeAudio){
+        const opt = document.createElement("option");
+        opt.value = "0"; opt.textContent = "None (unsupported)"; opt.selected = true;
+        aSel.prepend(opt);
+      }
+      aWrap.hidden = false;
+    }else{
+      aWrap.hidden = true;
+    }
+
+    /* Subtitle track selector (shown when subtitle tracks exist) */
+    const sWrap = $("subTrackSetting");
+    const sSel = $("subTrackSel");
+    sSel.textContent = "";
+    if(this.subtitleTracks.length > 0){
+      const offOpt = document.createElement("option");
+      offOpt.value = "0"; offOpt.textContent = "Off";
+      if(this.activeSubTrackNum === 0) offOpt.selected = true;
+      sSel.appendChild(offOpt);
+      for(const st of this.subtitleTracks){
+        const isText = st.codecId === "S_TEXT/UTF8" || st.codecId === "S_TEXT/WEBVTT" || st.codecId === "S_TEXT/ASS" || st.codecId === "S_TEXT/SSA";
+        const opt = document.createElement("option");
+        opt.value = String(st.trackNumber);
+        opt.textContent = formatSubtitleTrackLabel(st) + (isText ? "" : " (not rendered)");
+        if(!isText) opt.disabled = true;
+        if(this.activeSubTrackNum === st.trackNumber) opt.selected = true;
+        sSel.appendChild(opt);
+      }
+      sWrap.hidden = false;
+    }else{
+      sWrap.hidden = true;
+    }
+  }
+
+  _updateStatusLine(){
+    const parts = [];
+    const dims = `${S.sourceW}×${S.sourceH}`;
+    parts.push({ label: "Video", value: `${this.videoCodecDesc} · ${dims}` });
+    if(this.activeAudio){
+      const a = this.activeAudio;
+      const ch = a.track.audio && a.track.audio.channels ? ` ${a.track.audio.channels}ch` : "";
+      const codecStr = a.probe.isPcm ? "PCM" : (a.probe.config ? a.probe.config.codec : a.track.codecId);
+      parts.push({ label: "Audio", value: `${a.probe.info.label} (${codecStr}${ch})` });
+    }else if(this.audioTracksInfo.length > 0){
+      const unsupported = this.audioTracksInfo.map(x => x.probe.info.label).join(", ");
+      parts.push({ label: "Audio", value: `none (${unsupported} unsupported)` });
+    }else{
+      parts.push({ label: "Audio", value: "none" });
+    }
+    if(this.subtitleTracks.length > 0){
+      const sList = this.subtitleTracks.map(t => {
+        const lang = t.language && t.language !== "und" ? t.language : ("#" + t.trackNumber);
+        return `${lang} (${friendlyCodecName(t.codecId)})`;
+      }).join(", ");
+      parts.push({ label: "Subtitles", value: sList });
+    }
+    setMediaStatus("MKV · WebCodecs demuxer", false, parts);
+  }
+
+  destroy(){
+    this.destroyed = true;
+    this.seekSerial++;
+    this._stopScheduledAudio();
+    this.pendingAudioQueue = [];
+    this._clearVideoFrames();
+    this.subCues.clear();
+    if(this.videoDecoder){
+      try{ if(this.videoDecoder.state !== "closed") this.videoDecoder.close(); }catch(e){}
+      this.videoDecoder = null;
+    }
+    if(this.audioDecoder){
+      try{ if(this.audioDecoder.state !== "closed") this.audioDecoder.close(); }catch(e){}
+      this.audioDecoder = null;
+    }
+    if(this.audioCtx){
+      try{ this.audioCtx.close(); }catch(e){}
+      this.audioCtx = null;
+      this.gainNode = null;
+    }
+    $("subOverlay").hidden = true;
+    $("audioTrackSetting").hidden = true;
+    $("subTrackSetting").hidden = true;
+  }
 }
 </script>
 <script>
@@ -668,30 +3147,24 @@ function drawTestFrame(idx){
   const sky=tc.createLinearGradient(0,0,0,H);
   sky.addColorStop(0,"#7ec8f7"); sky.addColorStop(0.55,"#cfeefb"); sky.addColorStop(1,"#fdf3d8");
   tc.fillStyle=sky; tc.fillRect(0,0,W,H);
-  // sun
   tc.fillStyle="#ffd93b"; tc.beginPath(); tc.arc(810,92,42,0,Math.PI*2); tc.fill();
   tc.fillStyle="rgba(255,217,59,.35)"; tc.beginPath(); tc.arc(810,92,62,0,Math.PI*2); tc.fill();
-  // clouds drifting
   tc.fillStyle="rgba(255,255,255,.92)";
   for(let i=0;i<4;i++){
     const cx=((i*300+140 - s*26)%(W+240)+W+240)%(W+240)-120, cy=58+i*34;
     tc.beginPath(); tc.ellipse(cx,cy,58,19,0,0,Math.PI*2); tc.ellipse(cx+38,cy+5,42,15,0,0,Math.PI*2); tc.fill();
   }
-  // far hills (slow pan)
   tc.fillStyle="#5da86e"; tc.beginPath(); tc.moveTo(0,H);
   for(let x=0;x<=W;x+=8) tc.lineTo(x, 300 - Math.sin((x+s*45)*0.008)*46 - Math.sin((x+s*45)*0.021)*16);
   tc.lineTo(W,H); tc.closePath(); tc.fill();
-  // near hills (faster pan)
   tc.fillStyle="#2f7d4f"; tc.beginPath(); tc.moveTo(0,H);
   for(let x=0;x<=W;x+=8) tc.lineTo(x, 392 - Math.sin((x+s*110)*0.011+2)*34 - Math.sin((x+s*110)*0.03)*10);
   tc.lineTo(W,H); tc.closePath(); tc.fill();
-  // ground + road
   tc.fillStyle="#256b42"; tc.fillRect(0,452,W,H-452);
   tc.fillStyle="#3a3f47"; tc.fillRect(0,470,W,52);
   tc.fillStyle="#f7d154";
   const dashOff=(s*360)%90;
   for(let x=-90;x<W+90;x+=90) tc.fillRect(x-dashOff,492,48,7);
-  // fence posts whipping past (fast, regular motion)
   const postOff=(s*360)%120;
   for(let x=-120;x<W+120;x+=120){
     const px=x-postOff;
@@ -699,7 +3172,6 @@ function drawTestFrame(idx){
     tc.fillStyle="#96602c"; tc.fillRect(px-3,398,17,10);
   }
   tc.fillStyle="rgba(122,74,33,.85)"; tc.fillRect(0,420,W,6); tc.fillRect(0,446,W,6);
-  // bouncing ball
   const bx=150+((s*150)%660), bounce=Math.abs(Math.sin(s*Math.PI*1.6));
   const by=452-190*bounce;
   tc.fillStyle="rgba(0,0,0,.25)"; tc.beginPath(); tc.ellipse(bx,458,30-12*bounce,7,0,0,Math.PI*2); tc.fill();
@@ -707,7 +3179,6 @@ function drawTestFrame(idx){
   bg.addColorStop(0,"#ffb3ab"); bg.addColorStop(0.45,"#f43f3f"); bg.addColorStop(1,"#b91c1c");
   tc.fillStyle=bg; tc.beginPath(); tc.arc(bx,by,32,0,Math.PI*2); tc.fill();
   tc.fillStyle="rgba(255,255,255,.85)"; tc.beginPath(); tc.arc(bx-11,by-13,8,0,Math.PI*2); tc.fill();
-  // rotating star
   tc.save(); tc.translate(770,300); tc.rotate(s*Math.PI*0.9);
   tc.fillStyle="#8b5cf6"; tc.beginPath();
   for(let i=0;i<10;i++){
@@ -716,13 +3187,11 @@ function drawTestFrame(idx){
     i?tc.lineTo(px,py):tc.moveTo(px,py);
   }
   tc.closePath(); tc.fill(); tc.restore();
-  // pendulum
   const pa=Math.sin(s*Math.PI*1.1)*0.85;
   const px2=480+Math.sin(pa)*170, py2=120+Math.cos(pa)*170;
   tc.strokeStyle="#334155"; tc.lineWidth=4; tc.beginPath(); tc.moveTo(480,40); tc.lineTo(px2,py2); tc.stroke();
   tc.fillStyle="#0ea5b7"; tc.beginPath(); tc.arc(px2,py2,26,0,Math.PI*2); tc.fill();
   tc.fillStyle="rgba(255,255,255,.8)"; tc.beginPath(); tc.arc(px2-8,py2-9,7,0,Math.PI*2); tc.fill();
-  // labels
   tc.fillStyle="rgba(8,15,26,.78)";
   tc.beginPath(); tc.roundRect(22,20,352,86,12); tc.fill();
   tc.fillStyle="#ffb224"; tc.font="800 40px system-ui, sans-serif";
@@ -733,7 +3202,7 @@ function drawTestFrame(idx){
   tc.fillText("Watch the posts, ball and star — smooth output means interpolation is working.",22,H-14);
 }
 
-/* ---------------- Audio delay for lip-sync ---------------- */
+/* ---------------- Audio delay for lip-sync (native <video> mode) ---------------- */
 let audioCtx=null, delayNode=null, gainNode=null, audioGraphOk=false;
 function setupAudio(){
   if(audioGraphOk || S.mode!=="video") return;
@@ -747,30 +3216,116 @@ function setupAudio(){
     src.connect(delayNode); delayNode.connect(gainNode); gainNode.connect(audioCtx.destination);
     audioGraphOk=true;
     applyVolume(); updateAudioDelay();
-  }catch(err){ audioGraphOk=false; /* fall back to native volume, no delay */ }
+  }catch(err){ audioGraphOk=false; }
 }
 function updateAudioDelay(){
-  if(audioGraphOk && delayNode)
+  if(S.mode==="video" && audioGraphOk && delayNode)
     delayNode.delayTime.setTargetAtTime(clamp(S.delayCur/Math.max(S.rate,0.1),0,0.95), audioCtx.currentTime, 0.05);
 }
 function applyVolume(){
   const v=S.muted?0:S.volume;
   if(audioGraphOk && gainNode) gainNode.gain.setTargetAtTime(v,audioCtx.currentTime,0.02);
   else { video.volume=clamp(v,0,1); }
+  if(mkvPlayer) mkvPlayer.setVolume(S.volume, S.muted);
   $("volIcon").style.display=(S.muted||S.volume===0)?"none":"";
   $("muteIcon").style.display=(S.muted||S.volume===0)?"":"none";
   const vol=$("volume"); vol.value=Math.round(S.volume*100);
   vol.style.setProperty("--fill",(S.volume*100)+"%");
 }
 
+/* ---------------- MKV session & native-fallback state ---------------- */
+let mkvPlayer = null;
+let loadSeq = 0;
+let nativeProbe = null; // { seq, file, ebmlInfo, demuxer, hasVideoTrack, framesPresented, settled, timer, metaTimer }
+
+function clearNativeProbe(){
+  if(!nativeProbe) return;
+  if(nativeProbe.timer){ clearTimeout(nativeProbe.timer); nativeProbe.timer = null; }
+  if(nativeProbe.metaTimer){ clearTimeout(nativeProbe.metaTimer); nativeProbe.metaTimer = null; }
+  nativeProbe.settled = true;
+  nativeProbe = null;
+}
+
+function stopMkvSession(){
+  clearNativeProbe();
+  if(mkvPlayer){
+    mkvPlayer.destroy();
+    mkvPlayer = null;
+  }
+}
+
+function abortNativeVideo(){
+  try{ video.pause(); }catch(e){}
+  video.removeAttribute("src");
+  try{ video.load(); }catch(e){}
+  if(S.blobUrl){ URL.revokeObjectURL(S.blobUrl); S.blobUrl = null; }
+}
+
+function markNativeFramePresented(){
+  if(!nativeProbe || nativeProbe.settled) return;
+  if(video.videoWidth > 0 && video.videoHeight > 0){
+    nativeProbe.framesPresented++;
+    nativeProbe.settled = true;
+    if(nativeProbe.timer){ clearTimeout(nativeProbe.timer); nativeProbe.timer = null; }
+    if(nativeProbe.metaTimer){ clearTimeout(nativeProbe.metaTimer); nativeProbe.metaTimer = null; }
+    if(nativeProbe.ebmlInfo && nativeProbe.ebmlInfo.isMatroska){
+      const parts = nativeProbe.demuxer ? summarizeDemuxerMeta(nativeProbe.demuxer) : [];
+      setMediaStatus("MKV · native", true, parts);
+    }
+  }
+}
+
+async function triggerMkvFallback(reason){
+  const probe = nativeProbe;
+  if(!probe || probe.settled) return;
+  const seq = probe.seq;
+  clearNativeProbe();
+  abortNativeVideo();
+
+  if(seq !== loadSeq) return;
+  clearError(); clearWarn();
+  resetEstimates();
+  clearQueue();
+
+  S.mode = "mkv";
+  S.playing = false;
+  setPlayingUI();
+  setMediaStatus("MKV · WebCodecs demuxer", false, ["Opening Matroska container…"]);
+
+  const player = new MkvPlayer(probe.file, probe.demuxer);
+  mkvPlayer = player;
+  try{
+    await player.open();
+    if(seq !== loadSeq || mkvPlayer !== player){
+      player.destroy();
+      return;
+    }
+    overlay.hidden = true;
+    updateSeekUI(true);
+    updateStats();
+    playPlayback();
+  }catch(err){
+    if(seq !== loadSeq) return;
+    if(mkvPlayer === player){ player.destroy(); mkvPlayer = null; }
+    S.mode = "none";
+    S.playing = false;
+    setPlayingUI();
+    clearMediaStatus();
+    overlay.hidden = false;
+    $("overlayTitle").textContent = "That MKV couldn't be decoded";
+    showError(err && err.message ? err.message : "Could not demux or decode this Matroska file.");
+  }
+}
+
 /* ---------------- Playback control ---------------- */
 function currentTime(){
   if(S.mode==="test") return S.testAbs%TEST_LEN;
   if(S.mode==="video") return video.currentTime||0;
+  if(S.mode==="mkv") return mkvPlayer ? mkvPlayer.getDisplayTime() : 0;
   return 0;
 }
 function presentationTime(){
-  const now = S.mode==="test" ? S.testAbs : (video.currentTime||0);
+  const now = S.mode==="test" ? S.testAbs : S.mode==="mkv" ? (mkvPlayer ? mkvPlayer.getClockTime() : 0) : (video.currentTime||0);
   let p = now - S.delayCur;
   if(S.playing && S.targetFps>0) p=Math.floor(p*S.targetFps)/S.targetFps;
   return p;
@@ -789,12 +3344,15 @@ function playPlayback(){
     if(video.ended) video.currentTime=0;
     const pr=video.play();
     if(pr) pr.catch(()=>{});
+  }else if(S.mode==="mkv"){
+    if(mkvPlayer) mkvPlayer.play();
   }else{
     S.playing=true; setPlayingUI();
   }
 }
 function pausePlayback(){
   if(S.mode==="video") video.pause();
+  else if(S.mode==="mkv" && mkvPlayer) mkvPlayer.pause();
   S.playing=false; setPlayingUI();
 }
 function togglePlay(){ S.playing?pausePlayback():playPlayback(); }
@@ -803,6 +3361,8 @@ function seekTo(t){
   if(S.mode==="video" && S.duration>0){
     clearQueue();
     video.currentTime=clamp(t,0,Math.max(0,S.duration-0.05));
+  }else if(S.mode==="mkv" && mkvPlayer){
+    mkvPlayer.seek(t);
   }else if(S.mode==="test"){
     const target=clamp(t,0,TEST_LEN-0.001);
     clearQueue();
@@ -827,35 +3387,109 @@ function resetEstimates(){ S.intervals=[]; S.frameInterval=S.mode==="test"?1/TES
 function showNowPlaying(html){
   const el=$("nowPlaying"); el.innerHTML=html; el.hidden=!html;
 }
-function loadFile(file){
+
+async function loadFile(file){
   if(!file) return;
-  clearError(); resetEstimates();
-  S.mode="video"; S.fileName=file.name;
-  if(S.blobUrl) URL.revokeObjectURL(S.blobUrl);
-  S.blobUrl=URL.createObjectURL(file);
-  video.removeAttribute("crossorigin");
-  video.loop=$("loopToggle").checked;
-  video.src=S.blobUrl;
-  overlay.hidden=true;
+  const seq = ++loadSeq;
+  stopMkvSession();
+  abortNativeVideo();
+  clearError(); clearWarn(); clearMediaStatus();
+  resetEstimates(); clearQueue();
+
+  S.fileName = file.name;
+  S.duration = 0;
+  overlay.hidden = true;
   showNowPlaying("Now playing <b></b>");
-  $("nowPlaying").querySelector("b").textContent=file.name;
+  $("nowPlaying").querySelector("b").textContent = file.name;
+
+  /* 1. Detect Matroska/EBML by magic bytes (1A 45 DF A3), not just extension */
+  const ebmlInfo = await probeEbmlMagic(file);
+  if(seq !== loadSeq) return;
+
+  let preDemuxer = null;
+  let hasVideoTrack = true;
+  let headerErr = null;
+  if(ebmlInfo.isEbml){
+    try{
+      preDemuxer = new MatroskaDemuxer(file);
+      await preDemuxer.open();
+      if(seq !== loadSeq) return;
+      hasVideoTrack = preDemuxer.tracks.some(t => t.trackType === 1);
+      if(!ebmlInfo.isMatroska && preDemuxer.docType === "matroska") ebmlInfo.isMatroska = true;
+    }catch(e){
+      headerErr = e;
+      preDemuxer = null;
+    }
+  }
+
+  /* Audio-only .mka with no video track: report clearly */
+  if(ebmlInfo.isEbml && preDemuxer && !hasVideoTrack){
+    const aList = preDemuxer.tracks.filter(t=>t.trackType===2).map(t=>friendlyCodecName(t.codecId)).join(", ");
+    setMediaStatus("MKV · audio-only", false, summarizeDemuxerMeta(preDemuxer));
+    S.mode = "none"; S.playing = false; setPlayingUI();
+    overlay.hidden = false;
+    $("overlayTitle").textContent = "Audio-only Matroska file";
+    showError(
+      aList
+        ? `This Matroska file (${file.name}) contains only audio (${aList}) and no video track, so there are no video frames to interpolate.`
+        : `This Matroska file (${file.name}) contains no video track.`
+    );
+    return;
+  }
+
+  /* 2. Always try native <video> playback first */
+  S.mode = "video";
+  S.blobUrl = URL.createObjectURL(file);
+  video.removeAttribute("crossorigin");
+  video.loop = $("loopToggle").checked;
+  video.playbackRate = S.rate;
+  video.src = S.blobUrl;
+
+  if(ebmlInfo.isEbml){
+    nativeProbe = {
+      seq, file, ebmlInfo, demuxer: preDemuxer, headerErr, hasVideoTrack,
+      framesPresented: 0, settled: false, timer: null, metaTimer: null
+    };
+    /* Timeout if native <video> fails to present any video frame */
+    nativeProbe.timer = setTimeout(()=>{
+      if(nativeProbe && nativeProbe.seq === seq && !nativeProbe.settled){
+        triggerMkvFallback("timeout");
+      }
+    }, 2500);
+  }else if(/\.(mkv|mka)$/i.test(file.name)){
+    /* Extension says MKV/MKA but magic bytes were NOT EBML */
+    nativeProbe = {
+      seq, file, ebmlInfo, demuxer: null,
+      headerErr: new Error("This file has a .mkv/.mka extension, but does not start with valid Matroska (EBML 1A 45 DF A3) bytes — it may be corrupted, truncated, or a different format."),
+      hasVideoTrack: true, framesPresented: 0, settled: false, timer: null, metaTimer: null
+    };
+  }
+
   playPlayback();
 }
+
 function loadUrl(url){
-  clearError(); resetEstimates();
-  S.mode="video"; S.fileName=url;
-  if(S.blobUrl){ URL.revokeObjectURL(S.blobUrl); S.blobUrl=null; }
+  loadSeq++;
+  stopMkvSession();
+  abortNativeVideo();
+  clearError(); clearWarn(); clearMediaStatus();
+  resetEstimates(); clearQueue();
+  S.mode="video"; S.fileName=url; S.duration=0;
   video.crossOrigin="anonymous";
   video.loop=$("loopToggle").checked;
+  video.playbackRate=S.rate;
   video.src=url;
   overlay.hidden=true;
   showNowPlaying("Now playing <b></b>");
   $("nowPlaying").querySelector("b").textContent=url;
   playPlayback();
 }
+
 function startTest(){
-  clearError();
-  video.pause();
+  loadSeq++;
+  stopMkvSession();
+  abortNativeVideo();
+  clearError(); clearWarn(); clearMediaStatus();
   S.mode="test"; S.fileName="24 fps test pattern"; S.duration=TEST_LEN;
   resetEstimates();
   setSourceDims(TEST_W,TEST_H);
@@ -907,7 +3541,12 @@ function pollVideoFrame(){
   }else{
     changed = Math.abs(video.currentTime-lastPollTime) > S.frameInterval*0.6;
   }
-  if(changed){ lastPollTime=video.currentTime; captureFrame(video,video.currentTime,false); }
+  if(changed){
+    lastPollTime=video.currentTime;
+    if(video.videoWidth>0 && captureFrame(video,video.currentTime,false)){
+      markNativeFramePresented();
+    }
+  }
 }
 function renderFrame(ts){
   requestAnimationFrame(renderFrame);
@@ -922,14 +3561,22 @@ function renderFrame(ts){
       captureFrame(testCanvas,S.testNextIdx/TEST_FPS,false);
       S.testNextIdx++;
     }
-    if(S.testNextIdx/TEST_FPS<=S.testAbs)   // fell behind (tab switch): resync
+    if(S.testNextIdx/TEST_FPS<=S.testAbs)
       S.testNextIdx=Math.max(0,Math.floor(S.testAbs*TEST_FPS)-1);
+  }else if(S.mode==="mkv" && mkvPlayer){
+    mkvPlayer.tick();
   }
   pollVideoFrame();
 
   if(S.mode==="video"){
-    if(video.currentTime<lastVideoTime-1 && !S.seeking) clearQueue();  // loop jump
+    if(video.currentTime<lastVideoTime-1 && !S.seeking) clearQueue();
     lastVideoTime=video.currentTime;
+    /* Detect audio-only playback while probing an EBML/MKV file */
+    if(nativeProbe && !nativeProbe.settled && nativeProbe.ebmlInfo && nativeProbe.ebmlInfo.isEbml){
+      if(video.currentTime > 0.25 && nativeProbe.framesPresented === 0){
+        triggerMkvFallback("audio-only");
+      }
+    }
   }
   if(S.playing){
     const targetDelay=1.5*S.frameInterval;
@@ -940,7 +3587,6 @@ function renderFrame(ts){
     const elapsed=nowMs-S.outWindowStart;
     if(!S.playing) S.outFps=0;
     else if(elapsed<1500) S.outFps=Math.round(S.outFrames*1000/elapsed);
-    /* elapsed >= 1500ms means rendering was paused (tab switch): keep last reading */
     S.outFrames=0; S.outWindowStart=nowMs;
   }
 
@@ -954,7 +3600,9 @@ function renderFrame(ts){
     const es=S.entries;
     if(es.length===1){ prev=es[0]; single=true; }
     else if(es.length>1){
-      if(S.mode==="video" && video.ended){ prev=es[es.length-1]; single=true; }
+      if((S.mode==="video" && video.ended) || (S.mode==="mkv" && mkvPlayer && mkvPlayer.eofReached)){
+        prev=es[es.length-1]; single=true;
+      }
       else if(P<=es[0].time){ prev=es[0]; single=true; }
       else if(P>=es[es.length-1].time){ prev=es[es.length-1]; single=true; }
       else{
@@ -1021,8 +3669,10 @@ function setChip(id,html,live){
 function updateStats(){
   let src="—";
   if(S.mode==="test") src="24.0 fps";
-  else if(S.mode==="video" && S.intervals.length>=3) src=(1/S.frameInterval).toFixed(1)+" fps";
-  else if(S.mode==="video") src="measuring…";
+  else if((S.mode==="video"||S.mode==="mkv") && S.intervals.length>=3) src=(1/S.frameInterval).toFixed(1)+" fps";
+  else if(S.mode==="mkv" && mkvPlayer && mkvPlayer.videoTrack && mkvPlayer.videoTrack.defaultDuration>0)
+    src=(1e9/mkvPlayer.videoTrack.defaultDuration).toFixed(1)+" fps";
+  else if(S.mode==="video"||S.mode==="mkv") src="measuring…";
   setChip("chipSource",'<span class="dot"></span>Source <b>'+src+"</b>",S.playing&&S.mode!=="none");
   setChip("chipOutput",'<span class="dot"></span>Output <b>'+(S.playing?(S.outFps>0?S.outFps+" fps":"measuring…"):"—")+"</b>",
           S.playing&&S.outFps>0);
@@ -1039,40 +3689,69 @@ if(hasRVFC){
     video.requestVideoFrameCallback(onFrame);
     if(S.mode!=="video"||video.readyState<2) return;
     if(video.paused && S.entries.length>0) return;
-    captureFrame(video,meta.mediaTime,false);
+    if(video.videoWidth>0 && captureFrame(video,meta.mediaTime,false)){
+      markNativeFramePresented();
+    }
   };
   video.requestVideoFrameCallback(onFrame);
 }
 video.addEventListener("loadedmetadata",()=>{
   if(S.mode!=="video") return;
   S.duration=isFinite(video.duration)?video.duration:0;
-  if(video.videoWidth>0) setSourceDims(video.videoWidth,video.videoHeight);
+  if(video.videoWidth>0 && video.videoHeight>0){
+    setSourceDims(video.videoWidth,video.videoHeight);
+  }else if(nativeProbe && !nativeProbe.settled && nativeProbe.ebmlInfo && nativeProbe.ebmlInfo.isEbml){
+    /* Metadata loaded with videoWidth=0 -> give brief grace for late dimensions, else fall back */
+    const seq = nativeProbe.seq;
+    nativeProbe.metaTimer = setTimeout(()=>{
+      if(nativeProbe && nativeProbe.seq === seq && !nativeProbe.settled && video.videoWidth === 0){
+        triggerMkvFallback("videoWidth=0");
+      }
+    }, 400);
+  }
   updateSeekUI(true);
 });
 video.addEventListener("durationchange",()=>{
   if(S.mode==="video"&&isFinite(video.duration)) S.duration=video.duration;
 });
 video.addEventListener("canplay",()=>{
-  if(S.mode==="video"&&video.paused&&S.entries.length===0&&video.readyState>=2)
-    captureFrame(video,video.currentTime,true);
+  if(S.mode==="video"&&video.paused&&S.entries.length===0&&video.readyState>=2&&video.videoWidth>0){
+    if(captureFrame(video,video.currentTime,true)) markNativeFramePresented();
+  }
 });
 video.addEventListener("play",()=>{ if(S.mode==="video"){ S.playing=true; setPlayingUI(); } });
 video.addEventListener("pause",()=>{ if(S.mode==="video"){ S.playing=false; setPlayingUI(); } });
-video.addEventListener("ended",()=>{ S.playing=false; setPlayingUI(); });
-video.addEventListener("seeking",()=>{ S.seeking=true; clearQueue(); });
+video.addEventListener("ended",()=>{ if(S.mode==="video"){ S.playing=false; setPlayingUI(); } });
+video.addEventListener("seeking",()=>{ if(S.mode==="video"){ S.seeking=true; clearQueue(); } });
 video.addEventListener("seeked",()=>{
+  if(S.mode!=="video") return;
   S.seeking=false;
-  if(S.mode==="video"&&video.readyState>=2&&video.videoWidth>0){
+  if(video.readyState>=2&&video.videoWidth>0){
     if(S.entries.length===0) captureFrame(video,video.currentTime,true);
   }
   updateSeekUI(true);
 });
 video.addEventListener("error",()=>{
   if(S.mode!=="video"||!video.src) return;
+  if(nativeProbe && !nativeProbe.settled){
+    if(nativeProbe.ebmlInfo && nativeProbe.ebmlInfo.isEbml){
+      triggerMkvFallback("error");
+      return;
+    }
+    if(nativeProbe.headerErr){
+      const msg = nativeProbe.headerErr.message;
+      clearNativeProbe();
+      S.playing=false; setPlayingUI();
+      overlay.hidden=false;
+      $("overlayTitle").textContent="That file couldn't be played";
+      showError(msg);
+      return;
+    }
+  }
   S.playing=false; setPlayingUI();
   overlay.hidden=false;
   $("overlayTitle").textContent="That file couldn't be played";
-  showError("Your browser couldn't decode this video. MP4 (H.264) and WebM work best; some MKV/HEVC files are unsupported — converting to MP4/H.264 fixes it. For a URL, the server also needs CORS headers.");
+  showError("Your browser couldn't decode this video. MP4 (H.264), WebM, and MKV files are supported, though some codecs (like HEVC without a device decoder) require remuxing/transcoding to MP4/H.264. For a URL, the server also needs CORS headers.");
 });
 
 /* ---------------- Controls wiring ---------------- */
@@ -1107,7 +3786,8 @@ $("volume").addEventListener("input",e=>{
 $("muteBtn").addEventListener("click",()=>{ S.muted=!S.muted; applyVolume(); });
 $("speedSel").addEventListener("change",e=>{
   S.rate=parseFloat(e.target.value);
-  video.playbackRate=S.rate;
+  if(S.mode==="video") video.playbackRate=S.rate;
+  else if(S.mode==="mkv" && mkvPlayer) mkvPlayer.setRate(S.rate);
   updateAudioDelay();
 });
 $("fsBtn").addEventListener("click",()=>{
@@ -1128,6 +3808,8 @@ $("qualitySel").addEventListener("change",e=>{
   clearQueue(); computeProcSize(); allocPools();
   if(S.mode==="video"&&video.readyState>=2&&video.videoWidth>0)
     captureFrame(video,video.currentTime,true);
+  else if(S.mode==="mkv"&&mkvPlayer&&!S.playing)
+    mkvPlayer.seek(mkvPlayer.getClockTime());
   else if(S.mode==="test"){
     if(S.playing) S.testNextIdx=Math.max(0,Math.floor(S.testAbs*TEST_FPS)-1);
     else{ const idx=Math.floor(S.testAbs*TEST_FPS); drawTestFrame(idx); captureFrame(testCanvas,idx/TEST_FPS,true); S.testNextIdx=idx+1; }
@@ -1145,6 +3827,14 @@ $("splitRange").addEventListener("input",e=>{
   e.target.style.setProperty("--fill",e.target.value+"%");
 });
 $("loopToggle").addEventListener("change",e=>{ video.loop=e.target.checked; });
+$("audioTrackSel").addEventListener("change",e=>{
+  const tn = parseInt(e.target.value, 10);
+  if(S.mode==="mkv" && mkvPlayer && tn>0) mkvPlayer.switchAudioTrack(tn);
+});
+$("subTrackSel").addEventListener("change",e=>{
+  const tn = parseInt(e.target.value, 10);
+  if(S.mode==="mkv" && mkvPlayer) mkvPlayer.setSubtitleTrack(tn || 0);
+});
 
 /* Stage click = play/pause; drag = move split divider. */
 let splitDragging=false;
@@ -1188,9 +3878,18 @@ window.addEventListener("drop",e=>{
   if(file) loadFile(file);
   else if(S.mode!=="none") overlay.hidden=true;
 });
-window.addEventListener("paste",e=>{
-  const items=e.clipboardData&&e.clipboardData.files;
-  if(items&&items[0]&&items[0].type.startsWith("video/")) loadFile(items[0]);
+window.addEventListener("paste",async e=>{
+  const files=e.clipboardData&&e.clipboardData.files;
+  if(!files||!files[0]) return;
+  const f=files[0];
+  const isMediaType = f.type.startsWith("video/") || f.type.startsWith("audio/");
+  const isMediaExt = /\.(mkv|mka|mp4|webm|mov|m4v)$/i.test(f.name||"");
+  if(isMediaType || isMediaExt){
+    loadFile(f);
+  }else if(!f.type || f.type==="application/octet-stream"){
+    const info = await probeEbmlMagic(f);
+    if(info.isEbml) loadFile(f);
+  }
 });
 
 /* Keyboard */
@@ -1218,6 +3917,12 @@ function downloadPage(){
 }
 $("downloadBtn").addEventListener("click",downloadPage);
 $("downloadBtn2").addEventListener("click",downloadPage);
+
+/* Clean up resources on page unload */
+window.addEventListener("beforeunload",()=>{
+  stopMkvSession();
+  if(S.blobUrl) URL.revokeObjectURL(S.blobUrl);
+});
 
 /* ---------------- Init ---------------- */
 (function init(){
