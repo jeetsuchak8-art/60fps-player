@@ -35,8 +35,23 @@
     background:var(--panel); border:1px solid var(--line); border-radius:var(--radius);
     overflow:hidden; box-shadow:0 24px 60px rgba(0,0,0,.45);
   }
-  .player-card:fullscreen{ border-radius:0; border:none; display:flex; flex-direction:column; background:#000; }
-  .player-card:fullscreen .stage{ flex:1; aspect-ratio:auto !important; max-height:none; }
+  .player-card:fullscreen, .player-card:-webkit-full-screen, .player-card.pseudo-fs{
+    border-radius:0; border:none; display:flex; flex-direction:column; background:#000;
+  }
+  .player-card:fullscreen .stage, .player-card:-webkit-full-screen .stage, .player-card.pseudo-fs .stage{
+    flex:1; aspect-ratio:auto !important; max-height:none; min-height:0;
+  }
+  /* iPhone Safari has no element fullscreen: pseudo-fullscreen fills the
+     viewport instead. dvh tracks the collapsing Safari toolbar. */
+  .player-card.pseudo-fs{
+    position:fixed; inset:0; z-index:9999; width:100vw; height:100vh; height:100dvh;
+    padding-top:env(safe-area-inset-top, 0px);
+  }
+  .player-card.pseudo-fs .transport, .player-card.pseudo-fs .settings{
+    flex:none; background:var(--panel);
+  }
+  .player-card.pseudo-fs .settings{ padding-bottom:max(12px, env(safe-area-inset-bottom, 0px)); }
+  body.pseudo-fs{ overflow:hidden; }
 
   .stage{
     position:relative; width:100%; aspect-ratio:16/9; max-height:74vh;
@@ -133,7 +148,7 @@
   input[type="range"]::-moz-range-progress{ height:6px; border-radius:3px; background:var(--accent); }
   input[type="range"]::-moz-range-thumb{ width:17px; height:17px; border-radius:50%; background:#fff; border:none; }
   input[type="range"]:disabled{ opacity:.35; cursor:default; }
-  #seek{ flex:1 1 160px; min-width:120px; }
+  #seek{ flex:1 1 140px; min-width:90px; }
   #volume{ width:84px; flex:none; }
 
   select{
@@ -225,7 +240,7 @@
 
   @media (max-width:640px){
     body{ padding:14px 10px max(env(safe-area-inset-bottom, 0px), var(--bottom-padding, 0px)); }
-    #volume{ width:62px; }
+    #volume{ width:78px; }
     .setting input[type="range"]{ width:92px; }
     .stage{ max-height:62vh; }
     .stage:has(.overlay:not([hidden])){ min-height:348px; max-height:none; }
@@ -372,7 +387,7 @@
   </div>
 
   <form class="url-row" id="urlForm">
-    <input type="url" id="urlInput" placeholder="…or paste a direct video URL (https://example.com/clip.mp4)" aria-label="Direct video URL" />
+    <input type="url" id="urlInput" placeholder="Paste a direct video URL (.mp4)" aria-label="Direct video URL" />
     <button class="btn" type="submit">Load URL</button>
   </form>
   <p class="hint">URL loading only works when the server sends CORS headers (<code>Access-Control-Allow-Origin</code>) —
@@ -388,13 +403,14 @@
           tried first; when a browser can't demux MKV (such as Safari on iPhone/iPad), the player automatically switches to its
           built-in offline Matroska demuxer + WebCodecs decoder. <b>HEVC (H.265)</b> still requires a device/OS hardware decoder
           (usually available on modern Apple devices and recent desktop GPUs, but not all browser builds), and surround formats
-          like <b>DTS</b> and <b>TrueHD</b> (and often AC-3/E-AC-3) usually cannot decode in browsers — video will still play
-          and another supported audio track will be selected automatically if available.</li>
+          like <b>DTS</b> and <b>TrueHD</b> usually cannot decode in browsers — video will still play
+          and another supported audio track will be selected automatically if available.
+          <b>AC-3/E-AC-3 (Dolby Digital)</b> audio in MKV is decoded by a built-in WASM decoder, so it plays with sound.</li>
       <li><b>Artifacts:</b> invented frames are a guess. Fast motion, rain, scrolling text and objects crossing each
           other can warp or halo. If movies look like a soap opera, drop <b>Strength</b> to 50–70%, or use Compare → Split to see exactly what changed.</li>
       <li><b>Performance:</b> if output fps won't hold your target, switch Quality to Performance — motion is estimated
           at a lower resolution but playback stays smooth. A 120 fps target needs a 120 Hz+ display.</li>
-      <li><b>Keys:</b> <kbd>Space</kbd> play/pause · <kbd>←</kbd>/<kbd>→</kbd> seek 5 s · <kbd>I</kbd> interpolation on/off · <kbd>F</kbd> fullscreen · <kbd>M</kbd> mute.</li>
+      <li><b>Keys:</b> <kbd>Space</kbd> play/pause · <kbd>←</kbd>/<kbd>→</kbd> seek 5 s · <kbd>I</kbd> interpolation on/off · <kbd>F</kbd> fullscreen · <kbd>M</kbd> mute. Double-tap the video for fullscreen; single tap plays/pauses.</li>
     </ul>
   </section>
 
@@ -438,7 +454,7 @@ const S = {
   intervals:[], frameInterval:1/30, delayCur:0.05,
   testAbs:0, testNextIdx:0,
   volume:0.9, muted:false,
-  outFrames:0, outFps:0, outWindowStart:performance.now(),
+  outFrames:0, outFps:0, outWindowStart:performance.now(), lastOutEntry:null, nativeMeta:null,
   imgRect:{x:0,y:0,w:0,h:0}, glOk:false, blobUrl:null, seeking:false,
   lastP:null
 };
@@ -476,6 +492,47 @@ function setMediaStatus(pathText, isNative, detailParts){
   el.hidden=false;
 }
 function clearMediaStatus(){ const el=$("mediaStatus"); el.textContent=""; el.hidden=true; }
+
+/* Native-path status (MP4/MOV/WebM/URL): browsers don't expose codec names,
+   so MP4-family files get a lightweight fourcc scan of head+tail (moov is
+   usually at one end); anything not detected is reported honestly. */
+const MP4_VIDEO_FOURCC = { avc1:"H.264 / AVC", avc3:"H.264 / AVC", hvc1:"HEVC / H.265", hev1:"HEVC / H.265",
+  vp09:"VP9", av01:"AV1", mp4v:"MPEG-4", "hvcC":"HEVC / H.265" };
+const MP4_AUDIO_FOURCC = { mp4a:"AAC", "ec-3":"E-AC-3 (Dolby Digital Plus)", "ac-3":"AC-3 (Dolby Digital)",
+  Opus:"Opus", fLaC:"FLAC", alac:"ALAC", ".mp3":"MP3", "dtsc":"DTS", "dtsh":"DTS-HD" };
+async function scanMp4Codecs(file){
+  const found = { video:null, audio:null };
+  try{
+    const HEAD=1<<20, TAIL=4<<20;
+    const slices=[file.slice(0, Math.min(file.size, HEAD))];
+    if(file.size>HEAD) slices.push(file.slice(Math.max(HEAD, file.size-TAIL)));
+    for(const sl of slices){
+      const buf=new Uint8Array(await sl.arrayBuffer());
+      const text=new TextDecoder("latin1").decode(buf);
+      /* Only trust fourccs inside sample-entry (stsd) boxes, not metadata. */
+      let windows="", idx=0;
+      while((idx=text.indexOf("stsd",idx))>=0){ windows+=text.slice(idx,idx+512); idx+=4; }
+      if(!found.video) for(const k in MP4_VIDEO_FOURCC) if(windows.includes(k)){ found.video=MP4_VIDEO_FOURCC[k]; break; }
+      if(!found.audio) for(const k in MP4_AUDIO_FOURCC) if(windows.includes(k)){ found.audio=MP4_AUDIO_FOURCC[k]; break; }
+      if(found.video && found.audio) break;
+    }
+  }catch(e){}
+  return found;
+}
+function updateNativeStatus(){
+  if(S.mode!=="video" || !S.nativeMeta) return;
+  const m=S.nativeMeta;
+  const dims=(video.videoWidth>0)?` ${video.videoWidth}×${video.videoHeight}`:"";
+  const parts=[{ label:"Video", value:(m.video||"browser-decoded")+dims }];
+  let audio=m.audio;
+  if(!audio){
+    if(video.audioTracks && video.audioTracks.length) audio="present (browser-decoded)";
+    else if(video.mozHasAudio) audio="present (browser-decoded)";
+    else audio="browser-decoded";
+  }
+  parts.push({ label:"Audio", value:audio });
+  setMediaStatus(m.container+" · native", true, parts);
+}
 
 const VERT = `#version 300 es
 out vec2 vUv;
@@ -641,16 +698,16 @@ function acquire(pool){
 }
 
 /* Scene-cut detection on a tiny 48x27 readback. */
-const tinyCanvas=document.createElement("canvas"); tinyCanvas.width=48; tinyCanvas.height=27;
+const tinyCanvas=document.createElement("canvas"); tinyCanvas.width=32; tinyCanvas.height=18;
 const tinyCtx=tinyCanvas.getContext("2d",{willReadFrequently:true});
 let prevTiny=null;
 function detectCut(source){
   try{
-    tinyCtx.drawImage(source,0,0,48,27);
-    const data=tinyCtx.getImageData(0,0,48,27).data;
+    tinyCtx.drawImage(source,0,0,32,18);
+    const data=tinyCtx.getImageData(0,0,32,18).data;
     let cut=false;
     if(prevTiny){
-      let sum=0; const n=48*27;
+      let sum=0; const n=32*18;
       for(let i=0;i<data.length;i+=4){
         sum+=Math.abs(data[i]-prevTiny[i])+Math.abs(data[i+1]-prevTiny[i+1])+Math.abs(data[i+2]-prevTiny[i+2]);
       }
@@ -690,6 +747,7 @@ function computeFlow(prev,curr){
   gl.bindFramebuffer(gl.FRAMEBUFFER,null);
 }
 
+let captureSeq=0;
 function captureFrame(source,time,synthetic){
   if(!S.glOk) return false;
   const last=S.entries[S.entries.length-1];
@@ -751,9 +809,9 @@ function captureFrame(source,time,synthetic){
     }
     return false;
   }
-  const entry={time, frame:frameObj, flow:null, cut:false, synthetic:!!synthetic};
+  const entry={time, frame:frameObj, flow:null, cut:false, synthetic:!!synthetic, seq:++captureSeq};
   entry.cut = prev ? detectCut(cutSource) : (detectCut(cutSource), false);
-  if(prev && !entry.cut) computeFlow(prev,entry);
+  if(prev && !entry.cut && (S.interp || S.compare==="split")) computeFlow(prev,entry);
   S.entries.push(entry);
   while(S.entries.length>7) releaseEntry(S.entries.shift());
   return true;
@@ -3507,7 +3565,8 @@ function markNativeFramePresented(){
     if(nativeProbe.metaTimer){ clearTimeout(nativeProbe.metaTimer); nativeProbe.metaTimer = null; }
     if(nativeProbe.ebmlInfo && nativeProbe.ebmlInfo.isMatroska){
       const parts = nativeProbe.demuxer ? summarizeDemuxerMeta(nativeProbe.demuxer) : [];
-      setMediaStatus("MKV · native", true, parts);
+      const isWebm = nativeProbe.demuxer && nativeProbe.demuxer.docType==="webm";
+      setMediaStatus((isWebm?"WebM":"MKV")+" · native", true, parts);
     }
   }
 }
@@ -3682,6 +3741,19 @@ async function loadFile(file){
 
   /* 2. Always try native <video> playback first */
   S.mode = "video";
+  S.nativeMeta = null;
+  if(!ebmlInfo.isEbml){
+    const ext=(file.name.match(/\.([a-z0-9]+)$/i)||[])[1]||"";
+    const container=/^(mp4|m4v)$/i.test(ext)?"MP4":/^mov$/i.test(ext)?"MOV":/^webm$/i.test(ext)?"WebM":"Video";
+    S.nativeMeta={ container, video:null, audio:null };
+    if(/^(mp4|m4v|mov)$/i.test(ext)){
+      scanMp4Codecs(file).then(found=>{
+        if(seq!==loadSeq || !S.nativeMeta) return;
+        S.nativeMeta.video=found.video; S.nativeMeta.audio=found.audio;
+        updateNativeStatus();
+      });
+    }
+  }
   S.blobUrl = URL.createObjectURL(file);
   video.removeAttribute("crossorigin");
   video.loop = $("loopToggle").checked;
@@ -3718,6 +3790,7 @@ function loadUrl(url){
   clearError(); clearWarn(); clearMediaStatus();
   resetEstimates(); clearQueue();
   S.mode="video"; S.fileName=url; S.duration=0;
+  S.nativeMeta={ container:/\.webm(\?|$)/i.test(url)?"WebM":/\.mov(\?|$)/i.test(url)?"MOV":"MP4", video:null, audio:null };
   video.crossOrigin="anonymous";
   video.loop=$("loopToggle").checked;
   video.playbackRate=S.rate;
@@ -3747,14 +3820,17 @@ function startTest(){
 "use strict";
 /* ---------------- Render loop ---------------- */
 let lastTs=performance.now(), lastStats=0, lastSeekUi=0, lastVideoTime=0, splitUiKey="";
+let stageW=0, stageH=0, lastDrawKey="";
+function refreshStageSize(){ stageW=stage.clientWidth; stageH=stage.clientHeight; }
 function resizeCanvas(){
+  if(!stageW||!stageH) refreshStageSize();
   const dpr=Math.min(window.devicePixelRatio||1,2);
-  const w=Math.max(2,Math.round(stage.clientWidth*dpr));
-  const h=Math.max(2,Math.round(stage.clientHeight*dpr));
-  if(canvas.width!==w||canvas.height!==h){ canvas.width=w; canvas.height=h; }
+  const w=Math.max(2,Math.round(stageW*dpr));
+  const h=Math.max(2,Math.round(stageH*dpr));
+  if(canvas.width!==w||canvas.height!==h){ canvas.width=w; canvas.height=h; lastDrawKey=""; }
 }
 function computeImgRect(){
-  const sw=stage.clientWidth, sh=stage.clientHeight, ar=S.sourceW/S.sourceH;
+  const sw=stageW||stage.clientWidth, sh=stageH||stage.clientHeight, ar=S.sourceW/S.sourceH;
   let w=sw, h=sw/ar;
   if(h>sh){ h=sh; w=sh*ar; }
   S.imgRect={x:(sw-w)/2, y:(sh-h)/2, w, h};
@@ -3837,7 +3913,12 @@ function renderFrame(ts){
     gl.viewport(0,0,canvas.width,canvas.height);
     gl.clearColor(0.02,0.03,0.04,1); gl.clear(gl.COLOR_BUFFER_BIT);
     const P=presentationTime();
-    if(S.playing && P!==S.lastP){ S.outFrames++; S.lastP=P; }
+    /* Output fps: with interpolation on, count presented (invented) frames;
+       with it off the picture only changes at source rate, so count unique
+       source frames instead of duplicate presentations. */
+    if(S.playing && (S.interp || S.compare==="split")){
+      if(P!==S.lastP){ S.outFrames++; S.lastP=P; }
+    }
     while(S.entries.length>2 && S.entries[1].time<=P) releaseEntry(S.entries.shift());
     let prev=null,curr=null,t=0,single=false;
     const es=S.entries;
@@ -3859,8 +3940,14 @@ function renderFrame(ts){
         if(!prev){ prev=es[es.length-1]; single=true; }
       }
     }
-    if(prev){
-      const dpr=canvas.width/Math.max(stage.clientWidth,1), r=S.imgRect;
+    if(S.playing && !S.interp && S.compare!=="split" && prev && prev.time!==S.lastOutEntry){
+      S.outFrames++; S.lastOutEntry=prev.time;
+    }
+    const drawKey = prev ? [P.toFixed(4), prev.seq, curr?curr.seq:-1, S.interp?1:0, S.strength,
+      S.compare, S.split, canvas.width, canvas.height, S.sourceW, S.sourceH].join("|") : "";
+    if(prev && drawKey!==lastDrawKey){
+      lastDrawKey=drawKey;
+      const dpr=canvas.width/Math.max(stageW||stage.clientWidth,1), r=S.imgRect;
       gl.viewport(Math.round(r.x*dpr), Math.round(canvas.height-(r.y+r.h)*dpr),
                   Math.round(r.w*dpr), Math.round(r.h*dpr));
       gl.useProgram(progWarp);
@@ -3893,8 +3980,9 @@ function fmtTime(sec){
   const h=Math.floor(sec/3600), m=Math.floor(sec%3600/60), s=sec%60;
   return (h?h+":"+String(m).padStart(2,"0"):m)+":"+String(s).padStart(2,"0");
 }
-let scrubbing=false;
+let scrubbing=false, lastScrubAt=0;
 function updateSeekUI(force){
+  if(scrubbing && performance.now()-lastScrubAt>1500) scrubbing=false; /* pointerup can be lost on iOS */
   const dur=S.mode==="test"?TEST_LEN:S.duration;
   $("timeNow").textContent=fmtTime(currentTime());
   $("timeDur").textContent=fmtTime(dur);
@@ -3952,10 +4040,11 @@ video.addEventListener("loadedmetadata",()=>{
       }
     }, 400);
   }
+  updateNativeStatus();
   updateSeekUI(true);
 });
 video.addEventListener("durationchange",()=>{
-  if(S.mode==="video"&&isFinite(video.duration)) S.duration=video.duration;
+  if(S.mode==="video"&&isFinite(video.duration)){ S.duration=video.duration; updateSeekUI(true); }
 });
 video.addEventListener("canplay",()=>{
   if(S.mode==="video"&&video.paused&&S.entries.length===0&&video.readyState>=2&&video.videoWidth>0){
@@ -4014,9 +4103,12 @@ $("urlForm").addEventListener("submit",e=>{
   loadUrl(url);
 });
 const seekEl=$("seek");
-seekEl.addEventListener("pointerdown",()=>{ scrubbing=true; });
+seekEl.addEventListener("pointerdown",()=>{ scrubbing=true; lastScrubAt=performance.now(); });
 window.addEventListener("pointerup",()=>{ scrubbing=false; });
+window.addEventListener("pointercancel",()=>{ scrubbing=false; });
+seekEl.addEventListener("change",()=>{ scrubbing=false; updateSeekUI(true); });
 seekEl.addEventListener("input",()=>{
+  scrubbing=true; lastScrubAt=performance.now();
   const dur=S.mode==="test"?TEST_LEN:S.duration;
   seekEl.style.setProperty("--fill",(seekEl.value/10)+"%");
   if(dur>0) seekTo(seekEl.value/1000*dur);
@@ -4033,9 +4125,46 @@ $("speedSel").addEventListener("change",e=>{
   else if(S.mode==="mkv" && mkvPlayer) mkvPlayer.setRate(S.rate);
   updateAudioDelay();
 });
-$("fsBtn").addEventListener("click",()=>{
-  if(document.fullscreenElement) document.exitFullscreen();
-  else $("playerCard").requestFullscreen().catch(()=>{});
+/* Fullscreen: native element fullscreen where supported (desktop, iPad,
+   Android); iPhone Safari doesn't support it for elements, so fall back to
+   a pseudo-fullscreen that fills the viewport. */
+let pseudoFs=false;
+function setPseudoFs(on){
+  pseudoFs=on;
+  $("playerCard").classList.toggle("pseudo-fs",on);
+  document.body.classList.toggle("pseudo-fs",on);
+  $("fsBtn").setAttribute("aria-label", on?"Exit fullscreen":"Fullscreen");
+  /* Layout settles next frame; then resize canvas/WebGL viewport. */
+  requestAnimationFrame(()=>{ refreshStageSize(); resizeCanvas(); computeImgRect(); splitUiKey=""; lastDrawKey=""; });
+  setTimeout(()=>{ refreshStageSize(); resizeCanvas(); computeImgRect(); splitUiKey=""; lastDrawKey=""; },350);
+}
+async function toggleFullscreen(){
+  const card=$("playerCard");
+  if(pseudoFs){ setPseudoFs(false); return; }
+  const fsEl=document.fullscreenElement||document.webkitFullscreenElement;
+  if(fsEl){
+    try{ await (document.exitFullscreen?document.exitFullscreen():document.webkitExitFullscreen()); }catch(e){}
+    return;
+  }
+  const req=card.requestFullscreen||card.webkitRequestFullscreen;
+  if(req){
+    try{
+      const r=req.call(card);
+      if(r && r.catch) await r;
+      else await new Promise(res=>setTimeout(res,350)); /* webkit enter is async, no promise */
+      if(document.fullscreenElement||document.webkitFullscreenElement) return;
+    }catch(e){ /* fall through to pseudo-fullscreen */ }
+  }
+  setPseudoFs(true);
+}
+$("fsBtn").addEventListener("click",toggleFullscreen);
+["fullscreenchange","webkitfullscreenchange"].forEach(ev=>document.addEventListener(ev,()=>{
+  $("fsBtn").setAttribute("aria-label",
+    (document.fullscreenElement||document.webkitFullscreenElement)?"Exit fullscreen":"Fullscreen");
+  requestAnimationFrame(()=>{ refreshStageSize(); resizeCanvas(); computeImgRect(); splitUiKey=""; lastDrawKey=""; });
+}));
+window.addEventListener("orientationchange",()=>{
+  setTimeout(()=>{ refreshStageSize(); resizeCanvas(); computeImgRect(); splitUiKey=""; lastDrawKey=""; },250);
 });
 $("interpToggle").addEventListener("change",e=>{ S.interp=e.target.checked; });
 $("strength").addEventListener("input",e=>{
@@ -4080,13 +4209,16 @@ $("subTrackSel").addEventListener("change",e=>{
 });
 
 /* Stage click = play/pause; drag = move split divider. */
-let splitDragging=false;
+let splitDragging=false, splitDragMoved=false, splitDownX=0;
 stage.addEventListener("pointerdown",e=>{
   if(S.compare==="split"&&overlay.hidden){
-    splitDragging=true; stage.setPointerCapture(e.pointerId); moveSplit(e);
+    splitDragging=true; splitDragMoved=false; splitDownX=e.clientX;
+    stage.setPointerCapture(e.pointerId); moveSplit(e);
   }
 });
-stage.addEventListener("pointermove",e=>{ if(splitDragging) moveSplit(e); });
+stage.addEventListener("pointermove",e=>{
+  if(splitDragging){ if(Math.abs(e.clientX-splitDownX)>6) splitDragMoved=true; moveSplit(e); }
+});
 stage.addEventListener("pointerup",()=>{ splitDragging=false; });
 function moveSplit(e){
   const rect=stage.getBoundingClientRect(), r=S.imgRect;
@@ -4094,8 +4226,22 @@ function moveSplit(e){
   const sr=$("splitRange"); sr.value=Math.round(S.split*100);
   sr.style.setProperty("--fill",(S.split*100)+"%");
 }
+let lastStageTapAt=0, stageTapTimer=null;
 stage.addEventListener("click",e=>{
-  if(overlay.hidden&&S.compare!=="split"&&S.mode!=="none") togglePlay();
+  if(!overlay.hidden||S.mode==="none") return;
+  if(splitDragMoved){ splitDragMoved=false; return; }
+  const now=performance.now();
+  if(now-lastStageTapAt<350){
+    /* Double-tap: fullscreen toggle, cancel pending single-tap play/pause. */
+    lastStageTapAt=0;
+    if(stageTapTimer){ clearTimeout(stageTapTimer); stageTapTimer=null; }
+    toggleFullscreen();
+    return;
+  }
+  lastStageTapAt=now;
+  if(S.compare!=="split"){
+    stageTapTimer=setTimeout(()=>{ stageTapTimer=null; togglePlay(); },360);
+  }
 });
 overlay.addEventListener("click",e=>e.stopPropagation());
 
@@ -4145,7 +4291,8 @@ window.addEventListener("keydown",e=>{
   else if(e.key==="i"||e.key==="I"){
     S.interp=!S.interp; $("interpToggle").checked=S.interp;
   }
-  else if(e.key==="f"||e.key==="F") $("fsBtn").click();
+  else if(e.key==="f"||e.key==="F") toggleFullscreen();
+  else if(e.key==="Escape"&&pseudoFs) setPseudoFs(false);
   else if(e.key==="m"||e.key==="M"){ S.muted=!S.muted; applyVolume(); }
 });
 
@@ -4205,7 +4352,8 @@ window.addEventListener("beforeunload",()=>{
     e.preventDefault(); S.glOk=false;
     showError("The GPU context was lost (driver reset or too many WebGL pages open). Reload the page to restart the player.");
   });
-  if(window.ResizeObserver) new ResizeObserver(()=>{ resizeCanvas(); computeImgRect(); splitUiKey=""; }).observe(stage);
+  refreshStageSize();
+  if(window.ResizeObserver) new ResizeObserver(()=>{ refreshStageSize(); resizeCanvas(); computeImgRect(); splitUiKey=""; lastDrawKey=""; }).observe(stage);
   requestAnimationFrame(renderFrame);
 })();
 </script>
