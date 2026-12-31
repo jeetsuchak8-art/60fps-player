@@ -1,0 +1,1265 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="color-scheme" content="dark" />
+<link rel="icon" href="data:," />
+<title>60fps Video Player</title>
+<style>
+  * { box-sizing: border-box; }
+  :root{
+    --bg:#0a0d12; --panel:#12161f; --panel2:#171c28; --line:#232b3a;
+    --text:#eef1f6; --muted:#98a2b5; --faint:#6b768c;
+    --accent:#ffb224; --accent-ink:#1a1204; --teal:#2dd4bf; --danger:#fb7185;
+    --radius:16px;
+  }
+  html{ background:var(--bg); }
+  body{
+    margin:0; background:
+      radial-gradient(1100px 480px at 50% -180px, #1b2436 0%, rgba(27,36,54,0) 60%),
+      var(--bg);
+    color:var(--text);
+    font-family:-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    -webkit-font-smoothing:antialiased;
+    padding:20px 16px max(env(safe-area-inset-bottom, 0px), var(--bottom-padding, 0px));
+  }
+  .wrap{ max-width:1060px; margin:0 auto; }
+  header.intro{ display:flex; flex-wrap:wrap; align-items:flex-end; gap:8px 20px; margin:2px 2px 16px; }
+  header.intro h1{ font-size:clamp(22px,4vw,32px); line-height:1.12; margin:0; letter-spacing:-.02em; font-weight:750; }
+  header.intro h1 .fps{ color:var(--accent); white-space:nowrap; }
+  header.intro p{ margin:0; color:var(--muted); font-size:14.5px; line-height:1.45; max-width:560px; }
+  header.intro p b{ color:var(--text); font-weight:600; }
+
+  .player-card{
+    background:var(--panel); border:1px solid var(--line); border-radius:var(--radius);
+    overflow:hidden; box-shadow:0 24px 60px rgba(0,0,0,.45);
+  }
+  .player-card:fullscreen{ border-radius:0; border:none; display:flex; flex-direction:column; background:#000; }
+  .player-card:fullscreen .stage{ flex:1; aspect-ratio:auto !important; max-height:none; }
+
+  .stage{
+    position:relative; width:100%; aspect-ratio:16/9; max-height:74vh;
+    background:#05070a; overflow:hidden; touch-action:none; user-select:none; -webkit-user-select:none;
+  }
+  .stage canvas.gl{ position:absolute; inset:0; width:100%; height:100%; display:block; }
+  video.hidden-video{ position:absolute; width:2px; height:2px; opacity:0; pointer-events:none; left:0; top:0; }
+
+  .overlay{
+    position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center;
+    gap:14px; text-align:center; padding:24px; z-index:5;
+    background:radial-gradient(640px 320px at 50% 42%, rgba(255,178,36,.07), rgba(5,7,10,0) 70%), rgba(5,7,10,.55);
+  }
+  .overlay[hidden]{ display:none; }
+  .overlay.dragging{ background:rgba(10,14,20,.82); outline:2px dashed var(--accent); outline-offset:-14px; }
+  .overlay .drop-icon{ color:var(--accent); }
+  .overlay h2{ margin:0; font-size:clamp(19px,3.4vw,26px); letter-spacing:-.01em; }
+  .overlay p{ margin:0; color:var(--muted); font-size:14px; line-height:1.5; max-width:460px; }
+  .overlay .row{ display:flex; flex-wrap:wrap; gap:10px; justify-content:center; }
+
+  .btn{
+    appearance:none; border:1px solid var(--line); background:var(--panel2); color:var(--text);
+    border-radius:11px; padding:0 16px; min-height:42px; font-size:14.5px; font-weight:600;
+    cursor:pointer; display:inline-flex; align-items:center; gap:8px; font-family:inherit;
+  }
+  .btn:hover{ border-color:#33405a; background:#1c2333; }
+  .btn.primary{ background:var(--accent); border-color:var(--accent); color:var(--accent-ink); }
+  .btn.primary:hover{ background:#ffc04d; }
+  .btn:focus-visible, select:focus-visible, input:focus-visible{ outline:2px solid var(--teal); outline-offset:2px; }
+
+  .split-label{
+    position:absolute; top:12px; z-index:4; pointer-events:none; display:none;
+    font-size:11px; font-weight:800; letter-spacing:.14em; padding:5px 9px; border-radius:7px;
+    background:rgba(5,7,10,.66); color:#fff; backdrop-filter:blur(4px); white-space:nowrap;
+  }
+  .split-label.right{ color:var(--teal); }
+  .stage.split-on .split-label{ display:block; }
+  .split-handle{
+    position:absolute; top:0; bottom:0; width:2px; margin-left:-1px; z-index:4; display:none;
+    background:var(--teal); pointer-events:none; box-shadow:0 0 0 1px rgba(0,0,0,.35);
+  }
+  .stage.split-on .split-handle{ display:block; }
+  .stage.split-on{ cursor:ew-resize; }
+
+  .error-banner{
+    display:none; margin:0; padding:12px 16px; font-size:14px; line-height:1.5;
+    background:#2a1219; color:#fecdd3; border-top:1px solid #4c1d28;
+  }
+  .error-banner.show{ display:block; }
+
+  .transport{
+    display:flex; align-items:center; gap:10px; padding:10px 14px 4px; flex-wrap:wrap;
+  }
+  .icon-btn{
+    appearance:none; border:none; background:transparent; color:var(--text); cursor:pointer;
+    width:42px; height:42px; border-radius:10px; display:inline-flex; align-items:center; justify-content:center; flex:none;
+    font-family:inherit;
+  }
+  .icon-btn:hover{ background:var(--panel2); }
+  .icon-btn:disabled{ opacity:.35; cursor:default; }
+  .time{ font-size:13px; color:var(--muted); font-variant-numeric:tabular-nums; white-space:nowrap; }
+  .time b{ color:var(--text); font-weight:600; }
+
+  input[type="range"]{
+    -webkit-appearance:none; appearance:none; height:36px; background:transparent; cursor:pointer; margin:0;
+  }
+  input[type="range"]::-webkit-slider-runnable-track{
+    height:6px; border-radius:3px;
+    background:linear-gradient(to right, var(--accent) var(--fill,0%), #2a3347 var(--fill,0%));
+  }
+  input[type="range"]::-webkit-slider-thumb{
+    -webkit-appearance:none; width:17px; height:17px; border-radius:50%; background:#fff;
+    margin-top:-5.5px; border:none; box-shadow:0 1px 5px rgba(0,0,0,.55);
+  }
+  input[type="range"]::-moz-range-track{ height:6px; border-radius:3px; background:#2a3347; }
+  input[type="range"]::-moz-range-progress{ height:6px; border-radius:3px; background:var(--accent); }
+  input[type="range"]::-moz-range-thumb{ width:17px; height:17px; border-radius:50%; background:#fff; border:none; }
+  input[type="range"]:disabled{ opacity:.35; cursor:default; }
+  #seek{ flex:1 1 160px; min-width:120px; }
+  #volume{ width:84px; flex:none; }
+
+  select{
+    appearance:none; -webkit-appearance:none; background:var(--panel2); color:var(--text);
+    border:1px solid var(--line); border-radius:10px; min-height:40px; padding:0 30px 0 11px;
+    font-size:14px; font-weight:600; font-family:inherit; cursor:pointer;
+    background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' stroke='%2398a2b5' stroke-width='1.8' fill='none' stroke-linecap='round'/%3E%3C/svg%3E");
+    background-repeat:no-repeat; background-position:right 11px center;
+  }
+
+  .settings{
+    display:flex; flex-wrap:wrap; gap:8px 22px; align-items:center;
+    padding:8px 14px 14px; border-top:1px solid rgba(35,43,58,.6); margin-top:6px;
+  }
+  .setting{ display:flex; align-items:center; gap:9px; font-size:13.5px; color:var(--muted); font-weight:600; min-height:40px; }
+  .setting .val{ color:var(--text); font-variant-numeric:tabular-nums; min-width:38px; }
+  .setting input[type="range"]{ width:110px; }
+  .setting[hidden]{ display:none; }
+
+  .switch{ position:relative; display:inline-flex; cursor:pointer; padding:4px 0; }
+  .switch input{ position:absolute; opacity:0; width:48px; height:32px; margin:0; cursor:pointer; }
+  .switch .track{
+    width:48px; height:28px; border-radius:14px; background:#2a3347; transition:background .15s; flex:none; position:relative;
+  }
+  .switch .track::after{
+    content:""; position:absolute; top:3px; left:3px; width:22px; height:22px; border-radius:50%;
+    background:#cbd5e1; transition:transform .15s, background .15s;
+  }
+  .switch input:checked + .track{ background:var(--teal); }
+  .switch input:checked + .track::after{ transform:translateX(20px); background:#04211c; }
+  .switch input:focus-visible + .track{ outline:2px solid var(--teal); outline-offset:2px; }
+
+  .toolbar{ display:flex; flex-wrap:wrap; gap:10px; align-items:center; margin:16px 0 0; }
+  .toolbar .spacer{ flex:1; }
+  .url-row{ display:flex; gap:10px; flex-wrap:wrap; margin-top:12px; }
+  .url-row input[type="url"]{
+    flex:1 1 280px; min-height:44px; border-radius:11px; border:1px solid var(--line);
+    background:var(--panel); color:var(--text); padding:0 14px; font-size:14.5px; font-family:inherit;
+  }
+  .url-row input[type="url"]::placeholder{ color:var(--faint); }
+  .hint{ color:var(--faint); font-size:12.5px; line-height:1.5; margin:8px 2px 0; }
+
+  .stats{ display:flex; flex-wrap:wrap; gap:8px; margin:16px 0 0; }
+  .chip{
+    background:var(--panel); border:1px solid var(--line); border-radius:999px;
+    padding:7px 13px; font-size:12.5px; color:var(--muted); font-weight:600;
+    font-variant-numeric:tabular-nums; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+  }
+  .chip b{ color:var(--text); font-weight:700; }
+  .chip .dot{ display:inline-block; width:7px; height:7px; border-radius:50%; background:var(--faint); margin-right:7px; vertical-align:1px; }
+  .chip.live .dot{ background:var(--teal); }
+  .now-playing{ margin:14px 2px 0; font-size:13.5px; color:var(--muted); word-break:break-all; }
+  .now-playing b{ color:var(--text); }
+
+  .notes{
+    margin:22px 0 8px; background:var(--panel); border:1px solid var(--line);
+    border-radius:var(--radius); padding:18px 20px 14px;
+  }
+  .notes h2{ margin:0 0 10px; font-size:16px; letter-spacing:-.01em; }
+  .notes ul{ margin:0; padding-left:19px; color:var(--muted); font-size:14px; line-height:1.65; }
+  .notes li{ margin-bottom:5px; }
+  .notes b{ color:var(--text); font-weight:600; }
+  .notes kbd{
+    background:var(--panel2); border:1px solid var(--line); border-bottom-width:2px; border-radius:5px;
+    padding:0 5px; font-size:12px; font-family:inherit; color:var(--text);
+  }
+  footer{ display:flex; flex-wrap:wrap; gap:10px; align-items:center; margin:16px 2px 26px; color:var(--faint); font-size:13px; }
+  footer .spacer{ flex:1; }
+  .link-btn{
+    appearance:none; border:none; background:none; color:var(--muted); font:inherit; font-weight:600;
+    cursor:pointer; padding:8px 4px; min-height:36px; text-decoration:underline; text-underline-offset:3px;
+  }
+  .link-btn:hover{ color:var(--text); }
+
+  @media (max-width:640px){
+    body{ padding:14px 10px max(env(safe-area-inset-bottom, 0px), var(--bottom-padding, 0px)); }
+    #volume{ width:62px; }
+    .setting input[type="range"]{ width:92px; }
+    .stage{ max-height:62vh; }
+    .stage:has(.overlay:not([hidden])){ min-height:348px; max-height:none; }
+    .overlay{ gap:10px; padding:18px 16px; }
+    .overlay .drop-icon{ width:32px; height:32px; }
+    .overlay p{ font-size:13px; }
+    .overlay .btn{ min-height:44px; }
+    .transport{ gap:4px; padding:8px 8px 2px; }
+    .settings{ padding:8px 10px 12px; gap:4px 16px; }
+  }
+  @media (prefers-reduced-motion: reduce){
+    .switch .track, .switch .track::after{ transition:none; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="intro">
+    <h1>Play any local video at a smooth <span class="fps">60&nbsp;fps</span></h1>
+    <p>Real-time motion interpolation, SVP-style, right in your browser. It estimates how blocks of
+       the image moved between frames and invents the in-between frames on your GPU.
+       <b>Your file never leaves this device</b> — nothing is uploaded.</p>
+  </header>
+
+  <div class="player-card" id="playerCard">
+    <div class="stage" id="stage">
+      <canvas class="gl" id="glCanvas" aria-label="Interpolated video output"></canvas>
+      <video class="hidden-video" id="video" playsinline preload="auto"></video>
+      <div class="split-handle" id="splitHandle"></div>
+      <div class="split-label" id="splitLabelL">ORIGINAL</div>
+      <div class="split-label right" id="splitLabelR">SMOOTH</div>
+      <div class="overlay" id="overlay">
+        <svg class="drop-icon" width="46" height="46" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="2.5" y="5" width="19" height="14" rx="3"/><path d="M10 9.5v5l4.5-2.5z" fill="currentColor" stroke="none"/>
+        </svg>
+        <h2 id="overlayTitle">Drop a video here</h2>
+        <p id="overlayText">MP4 or WebM work best. Or paste a copied video file anywhere on this page.
+           Playback is delayed by a frame or two so the interpolator can see the next frame — audio is delayed to match.</p>
+        <div class="row">
+          <button class="btn primary" id="openBtn" type="button">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16V4m0 0 4 4m-4-4L8 8"/><path d="M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/></svg>
+            Open video file
+          </button>
+          <button class="btn" id="testBtn" type="button">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 17c3-6 5-9 8-9s5 3 8 9"/><circle cx="12" cy="17" r="2.4" fill="currentColor" stroke="none"/></svg>
+            Try the 24 fps test pattern
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <p class="error-banner" id="errorBanner" role="alert"></p>
+
+    <div class="transport">
+      <button class="icon-btn" id="playBtn" type="button" aria-label="Play or pause">
+        <svg id="playIcon" width="24" height="24" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5.5v13l11-6.5z"/></svg>
+        <svg id="pauseIcon" width="24" height="24" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" style="display:none"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg>
+      </button>
+      <span class="time"><b id="timeNow">0:00</b> / <span id="timeDur">0:00</span></span>
+      <input type="range" id="seek" min="0" max="1000" value="0" step="1" aria-label="Seek" />
+      <button class="icon-btn" id="muteBtn" type="button" aria-label="Mute or unmute">
+        <svg id="volIcon" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 5 6.5 9H3v6h3.5L11 19z" fill="currentColor" stroke="none"/><path d="M15 9.5a4 4 0 0 1 0 5"/><path d="M17.5 7a7.5 7.5 0 0 1 0 10"/></svg>
+        <svg id="muteIcon" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="display:none"><path d="M11 5 6.5 9H3v6h3.5L11 19z" fill="currentColor" stroke="none"/><path d="m16 9.5 5 5m0-5-5 5"/></svg>
+      </button>
+      <input type="range" id="volume" min="0" max="100" value="90" step="1" aria-label="Volume" />
+      <select id="speedSel" aria-label="Playback speed">
+        <option value="0.5">0.5×</option>
+        <option value="1" selected>1×</option>
+        <option value="1.5">1.5×</option>
+        <option value="2">2×</option>
+      </select>
+      <button class="icon-btn" id="fsBtn" type="button" aria-label="Fullscreen">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9V5a1 1 0 0 1 1-1h4M15 4h4a1 1 0 0 1 1 1v4M20 15v4a1 1 0 0 1-1 1h-4M9 20H5a1 1 0 0 1-1-1v-4"/></svg>
+      </button>
+    </div>
+
+    <div class="settings">
+      <label class="setting">
+        <span class="switch"><input type="checkbox" id="interpToggle" checked /><span class="track"></span></span>
+        Interpolation
+      </label>
+      <label class="setting">Strength
+        <input type="range" id="strength" min="0" max="100" value="100" step="1" aria-label="Interpolation strength" />
+        <span class="val" id="strengthVal">100%</span>
+      </label>
+      <label class="setting">Target
+        <select id="targetSel" aria-label="Target frame rate">
+          <option value="60" selected>60 fps</option>
+          <option value="120">120 fps</option>
+          <option value="0">Display max</option>
+        </select>
+      </label>
+      <label class="setting">Quality
+        <select id="qualitySel" aria-label="Processing quality">
+          <option value="performance">Performance · 854p</option>
+          <option value="balanced" selected>Balanced · 1280p</option>
+          <option value="quality">Quality · 1920p</option>
+        </select>
+      </label>
+      <label class="setting">Compare
+        <select id="compareSel" aria-label="Compare mode">
+          <option value="off" selected>Off</option>
+          <option value="split">Split: original | smooth</option>
+          <option value="original">Original only</option>
+        </select>
+      </label>
+      <label class="setting" id="splitSetting" hidden>Split
+        <input type="range" id="splitRange" min="5" max="95" value="50" step="1" aria-label="Split position" />
+      </label>
+      <label class="setting">
+        <span class="switch"><input type="checkbox" id="loopToggle" /><span class="track"></span></span>
+        Loop
+      </label>
+    </div>
+  </div>
+
+  <p class="now-playing" id="nowPlaying" hidden></p>
+
+  <div class="stats" aria-label="Playback statistics">
+    <span class="chip" id="chipSource"><span class="dot"></span>Source <b>—</b></span>
+    <span class="chip" id="chipOutput"><span class="dot"></span>Output <b>—</b></span>
+    <span class="chip" id="chipProc">Processing <b>—</b></span>
+    <span class="chip" id="chipDelay">Buffer delay <b>—</b></span>
+    <span class="chip" id="chipGpu">GPU <b>—</b></span>
+  </div>
+
+  <div class="toolbar">
+    <button class="btn" id="openBtn2" type="button">Open another video</button>
+    <button class="btn" id="testBtn2" type="button">24 fps test pattern</button>
+    <span class="spacer"></span>
+    <button class="btn" id="downloadBtn" type="button" title="Save this player as one HTML file you can open offline">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11m0 0 4-4m-4 4-4-4"/><path d="M4 17v2a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-2"/></svg>
+      Save player for offline use
+    </button>
+  </div>
+
+  <form class="url-row" id="urlForm">
+    <input type="url" id="urlInput" placeholder="…or paste a direct video URL (https://example.com/clip.mp4)" aria-label="Direct video URL" />
+    <button class="btn" type="submit">Load URL</button>
+  </form>
+  <p class="hint">URL loading only works when the server sends CORS headers (<code>Access-Control-Allow-Origin</code>) —
+     the GPU needs permission to read the pixels. YouTube, Netflix and other streaming sites can't be captured this way (CORS + DRM); use a local file for those.</p>
+
+  <section class="notes">
+    <h2>Good to know</h2>
+    <ul>
+      <li><b>How it works:</b> each decoded frame is held back by about 1.5 frame intervals. A GPU block-matching pass
+          estimates motion between consecutive frames, then a warp shader draws the in-between frames at your display's
+          refresh rate. Audio is delayed by the same amount so lip-sync holds. Scene cuts are detected and never morphed across.</li>
+      <li><b>Codecs:</b> your browser must be able to decode the file. MP4 (H.264) and WebM are safest; some MKV and
+          HEVC files won't play. Chrome or Edge give the best results. If a file fails, converting it to MP4/H.264 fixes it.</li>
+      <li><b>Artifacts:</b> invented frames are a guess. Fast motion, rain, scrolling text and objects crossing each
+          other can warp or halo. If movies look like a soap opera, drop <b>Strength</b> to 50–70%, or use Compare → Split to see exactly what changed.</li>
+      <li><b>Performance:</b> if output fps won't hold your target, switch Quality to Performance — motion is estimated
+          at a lower resolution but playback stays smooth. A 120 fps target needs a 120 Hz+ display.</li>
+      <li><b>Keys:</b> <kbd>Space</kbd> play/pause · <kbd>←</kbd>/<kbd>→</kbd> seek 5 s · <kbd>I</kbd> interpolation on/off · <kbd>F</kbd> fullscreen · <kbd>M</kbd> mute.</li>
+    </ul>
+  </section>
+
+  <footer>
+    <span>Runs entirely on your device. No uploads, no tracking, works offline once saved.</span>
+    <span class="spacer"></span>
+    <button class="link-btn" id="downloadBtn2" type="button">Download this page as one HTML file</button>
+  </footer>
+
+  <input type="file" id="fileInput" accept="video/*,.mkv,.m4v,.mov,.webm,.mp4" hidden />
+</div>
+<script>
+"use strict";
+/* ============================================================
+   60fps Video Player — real-time motion interpolation (WebGL2)
+   Pipeline: decode -> hold ~1.5 frames -> GPU block-matching
+   motion estimation (coarse-to-fine) -> flow smoothing ->
+   warp prev/curr to the presentation instant at display rate.
+   Everything runs locally; the file never leaves the device.
+   ============================================================ */
+const $ = id => document.getElementById(id);
+const clamp = (v,a,b)=>Math.min(b,Math.max(a,v));
+const stage=$("stage"), canvas=$("glCanvas"), video=$("video"), overlay=$("overlay");
+
+const QUALITY = {
+  performance:{ cap:854,  radius:20, flowDiv:8 },
+  balanced:   { cap:1280, radius:28, flowDiv:8 },
+  quality:    { cap:1920, radius:36, flowDiv:6 }
+};
+const TEST_W=960, TEST_H=540, TEST_FPS=24, TEST_LEN=12;
+
+const S = {
+  mode:"none",            // none | video | test
+  playing:false, rate:1, duration:0, fileName:"",
+  sourceW:1280, sourceH:720,
+  procW:1280, procH:720, flowW:160, flowH:90, radius:28, flowDiv:8,
+  quality:"balanced", interp:true, strength:1, targetFps:60,
+  compare:"off", split:0.5,
+  entries:[],             // {time, frame:{tex,inUse}, flow:{tex,inUse}|null, cut, synthetic}
+  intervals:[], frameInterval:1/30, delayCur:0.05,
+  testAbs:0, testNextIdx:0,
+  volume:0.9, muted:false,
+  outFrames:0, outFps:0, outWindowStart:performance.now(),
+  imgRect:{x:0,y:0,w:0,h:0}, glOk:false, blobUrl:null, seeking:false
+};
+
+/* ---------------- WebGL2 setup ---------------- */
+const gl = canvas.getContext("webgl2",{alpha:false, antialias:false, depth:false, stencil:false, powerPreference:"high-performance"});
+function showError(msg){ const b=$("errorBanner"); b.textContent=msg; b.classList.add("show"); }
+function clearError(){ $("errorBanner").classList.remove("show"); }
+
+const VERT = `#version 300 es
+out vec2 vUv;
+void main(){
+  vec2 p = vec2(float((gl_VertexID<<1)&2), float(gl_VertexID&2));
+  vUv = p;
+  gl_Position = vec4(p*2.0-1.0, 0.0, 1.0);
+}`;
+
+/* Block-matching motion estimation.
+   For each flow texel (a point p in the CURRENT frame) find the offset
+   where the PREVIOUS frame best matches: prev(p+offset) ~= curr(p).
+   The stored flow is therefore the backward vector curr -> prev, so the
+   warp samples prev at uv + flow*t and curr at uv - flow*(1-t).
+   Coarse-to-fine: step radius/5 over +-5, then half-step +-2, then 1px +-3.
+   Patch error = centre + cross taps on luminance, small penalty for
+   larger motion. RG = flow encoded around 0.5, B = confidence. */
+const FLOW_FRAG = `#version 300 es
+precision highp float;
+in vec2 vUv; out vec4 frag;
+uniform sampler2D uPrev; uniform sampler2D uCurr;
+uniform vec2 uTexel; uniform float uRadius;
+float luma(vec3 c){ return dot(c, vec3(0.299,0.587,0.114)); }
+float c0,c1,c2,c3,c4;  // current-frame patch taps, sampled once per texel
+float patchErr(vec2 p, vec2 offPx){
+  vec2 q = p + offPx*uTexel;
+  if(q.x<0.004||q.x>0.996||q.y<0.004||q.y>0.996) return 2.0;
+  vec2 dx = vec2(5.0*uTexel.x,0.0); vec2 dy = vec2(0.0,5.0*uTexel.y);
+  float e = abs(c0 - luma(texture(uPrev,q).rgb));
+  e += abs(c1 - luma(texture(uPrev,q+dx).rgb));
+  e += abs(c2 - luma(texture(uPrev,q-dx).rgb));
+  e += abs(c3 - luma(texture(uPrev,q+dy).rgb));
+  e += abs(c4 - luma(texture(uPrev,q-dy).rgb));
+  return e*0.2;
+}
+void consider(vec2 cand, vec2 p, inout vec2 best, inout float bestErr, inout float bestScore){
+  float err = patchErr(p,cand);
+  float score = err + length(cand)*0.00035;
+  if(score<bestScore){ bestScore=score; bestErr=err; best=cand; }
+}
+void main(){
+  vec2 p = vUv;
+  vec2 dx = vec2(5.0*uTexel.x,0.0); vec2 dy = vec2(0.0,5.0*uTexel.y);
+  c0=luma(texture(uCurr,p).rgb);
+  c1=luma(texture(uCurr,p+dx).rgb); c2=luma(texture(uCurr,p-dx).rgb);
+  c3=luma(texture(uCurr,p+dy).rgb); c4=luma(texture(uCurr,p-dy).rgb);
+  vec2 best = vec2(0.0);
+  float bestErr = patchErr(p,best);
+  float bestScore = bestErr;
+  float coarse = uRadius/5.0;
+  for(int j=-5;j<=5;j++) for(int i=-5;i<=5;i++)
+    consider(vec2(float(i),float(j))*coarse, p, best, bestErr, bestScore);
+  vec2 centre = best; float step2 = coarse*0.5;
+  for(int j=-2;j<=2;j++) for(int i=-2;i<=2;i++)
+    consider(centre+vec2(float(i),float(j))*step2, p, best, bestErr, bestScore);
+  centre = best;
+  for(int j=-3;j<=3;j++) for(int i=-3;i<=3;i++)
+    consider(centre+vec2(float(i),float(j)), p, best, bestErr, bestScore);
+  vec2 enc = clamp(best/(uRadius*1.5)*0.5+0.5, 0.0, 1.0);
+  frag = vec4(enc, exp(-bestErr*60.0), 1.0);
+}`;
+
+const SMOOTH_FRAG = `#version 300 es
+precision highp float;
+in vec2 vUv; out vec4 frag;
+uniform sampler2D uFlow; uniform vec2 uFlowTexel;
+void main(){
+  vec2 acc = vec2(0.0); float cacc=0.0; float wsum=0.0;
+  for(int j=-1;j<=1;j++) for(int i=-1;i<=1;i++){
+    vec4 s = texture(uFlow, vUv + vec2(float(i),float(j))*uFlowTexel);
+    float kern = (i==0&&j==0) ? 4.0 : ((i==0||j==0) ? 2.0 : 1.0);
+    float w = kern*(0.15+s.b);
+    acc += (s.rg-0.5)*w; cacc += s.b*w; wsum += w;
+  }
+  frag = vec4(acc/wsum+0.5, cacc/wsum, 1.0);
+}`;
+
+/* Warp + composite. uMode: 0 smooth, 1 original(held prev), 2 split, 3 single frame. */
+const WARP_FRAG = `#version 300 es
+precision highp float;
+in vec2 vUv; out vec4 frag;
+uniform sampler2D uPrev; uniform sampler2D uCurr; uniform sampler2D uFlow;
+uniform vec2 uTexel; uniform float uRadius;
+uniform float uT; uniform float uStrength; uniform float uSplit;
+uniform int uMode; uniform bool uInterp; uniform bool uCut; uniform bool uHasFlow;
+vec3 smoothFrame(vec2 uv){
+  vec3 a = texture(uPrev,uv).rgb;
+  vec3 b = texture(uCurr,uv).rgb;
+  if(uCut) return (uT<0.5) ? a : b;      // never morph across a scene cut
+  if(!uInterp || !uHasFlow) return a;    // held original frame
+  float t = uT*uStrength;                // strength scales how far we travel
+  vec4 f = texture(uFlow,uv);
+  vec2 flow = (f.rg-0.5)*2.0*(uRadius*1.5)*uTexel;  // backward vector, uv units
+  vec3 warpedPrev = texture(uPrev, uv + flow*t).rgb;
+  vec3 warpedCurr = texture(uCurr, uv - flow*(1.0-t)).rgb;
+  vec3 warped = mix(warpedPrev, warpedCurr, t);
+  vec3 crossfade = mix(a,b,t);
+  float k = smoothstep(0.04,0.55,f.b);   // low confidence -> fall back to blend
+  return mix(crossfade, warped, k);
+}
+void main(){
+  vec3 col;
+  if(uMode==3){ col = texture(uPrev,vUv).rgb; }
+  else if(uMode==1){ col = texture(uPrev,vUv).rgb; }
+  else if(uMode==2){
+    col = (vUv.x<uSplit) ? texture(uPrev,vUv).rgb : smoothFrame(vUv);
+    if(abs(vUv.x-uSplit)<0.0016) col = mix(col, vec3(0.18,0.83,0.75), 0.85);
+  }
+  else col = smoothFrame(vUv);
+  frag = vec4(col,1.0);
+}`;
+
+function compileProgram(fragSrc){
+  function sh(type,src){
+    const s=gl.createShader(type); gl.shaderSource(s,src); gl.compileShader(s);
+    if(!gl.getShaderParameter(s,gl.COMPILE_STATUS))
+      throw new Error("Shader compile failed: "+gl.getShaderInfoLog(s));
+    return s;
+  }
+  const p=gl.createProgram();
+  gl.attachShader(p,sh(gl.VERTEX_SHADER,VERT));
+  gl.attachShader(p,sh(gl.FRAGMENT_SHADER,fragSrc));
+  gl.linkProgram(p);
+  if(!gl.getProgramParameter(p,gl.LINK_STATUS))
+    throw new Error("Program link failed: "+gl.getProgramInfoLog(p));
+  return p;
+}
+let progFlow, progSmooth, progWarp, fbo, framePool=[], flowPool=[], rawFlowTex=null;
+const U = (prog,name)=>gl.getUniformLocation(prog,name);
+
+function makeTex(w,h){
+  const t=gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D,t);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+  gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,w,h,0,gl.RGBA,gl.UNSIGNED_BYTE,null);
+  return t;
+}
+function allocPools(){
+  if(!S.glOk) return;
+  for(const o of framePool) gl.deleteTexture(o.tex);
+  for(const o of flowPool) gl.deleteTexture(o.tex);
+  if(rawFlowTex) gl.deleteTexture(rawFlowTex);
+  framePool=[]; flowPool=[];
+  for(let i=0;i<8;i++) framePool.push({tex:makeTex(S.procW,S.procH), inUse:false});
+  for(let i=0;i<8;i++) flowPool.push({tex:makeTex(S.flowW,S.flowH), inUse:false});
+  rawFlowTex=makeTex(S.flowW,S.flowH);
+}
+function computeProcSize(){
+  const q=QUALITY[S.quality];
+  S.radius=q.radius; S.flowDiv=q.flowDiv;
+  S.procW=Math.max(16,Math.min(S.sourceW,q.cap));
+  S.procH=Math.max(16,Math.round(S.sourceH*S.procW/S.sourceW));
+  S.flowW=Math.max(8,Math.ceil(S.procW/S.flowDiv));
+  S.flowH=Math.max(8,Math.ceil(S.procH/S.flowDiv));
+}
+function releaseEntry(e){
+  if(e.frame) e.frame.inUse=false;
+  if(e.flow) e.flow.inUse=false;
+}
+function clearQueue(){
+  for(const e of S.entries) releaseEntry(e);
+  S.entries=[]; prevTiny=null;
+}
+function acquire(pool){
+  let o=pool.find(x=>!x.inUse);
+  if(!o && S.entries.length>1){ releaseEntry(S.entries.shift()); o=pool.find(x=>!x.inUse); }
+  if(o) o.inUse=true;
+  return o||null;
+}
+
+/* Scene-cut detection on a tiny 48x27 readback. */
+const tinyCanvas=document.createElement("canvas"); tinyCanvas.width=48; tinyCanvas.height=27;
+const tinyCtx=tinyCanvas.getContext("2d",{willReadFrequently:true});
+let prevTiny=null;
+function detectCut(source){
+  try{
+    tinyCtx.drawImage(source,0,0,48,27);
+    const data=tinyCtx.getImageData(0,0,48,27).data;
+    let cut=false;
+    if(prevTiny){
+      let sum=0; const n=48*27;
+      for(let i=0;i<data.length;i+=4){
+        sum+=Math.abs(data[i]-prevTiny[i])+Math.abs(data[i+1]-prevTiny[i+1])+Math.abs(data[i+2]-prevTiny[i+2]);
+      }
+      cut = (sum/(n*3*255)) > 0.20;
+    }
+    prevTiny=new Uint8ClampedArray(data);
+    return cut;
+  }catch(err){ prevTiny=null; return false; }
+}
+
+function computeFlow(prev,curr){
+  const flowObj=acquire(flowPool);
+  if(!flowObj){ curr.flow=null; return; }
+  curr.flow=flowObj;
+  gl.bindFramebuffer(gl.FRAMEBUFFER,fbo);
+  gl.viewport(0,0,S.flowW,S.flowH);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,rawFlowTex,0);
+  gl.useProgram(progFlow);
+  gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D,prev.frame.tex);
+  gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D,curr.frame.tex);
+  gl.uniform1i(U(progFlow,"uPrev"),0); gl.uniform1i(U(progFlow,"uCurr"),1);
+  gl.uniform2f(U(progFlow,"uTexel"),1/S.procW,1/S.procH);
+  gl.uniform1f(U(progFlow,"uRadius"),S.radius);
+  gl.drawArrays(gl.TRIANGLES,0,3);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,flowObj.tex,0);
+  gl.useProgram(progSmooth);
+  gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D,rawFlowTex);
+  gl.uniform1i(U(progSmooth,"uFlow"),0);
+  gl.uniform2f(U(progSmooth,"uFlowTexel"),1/S.flowW,1/S.flowH);
+  gl.drawArrays(gl.TRIANGLES,0,3);
+  gl.bindFramebuffer(gl.FRAMEBUFFER,null);
+}
+
+function captureFrame(source,time,synthetic){
+  if(!S.glOk) return;
+  const last=S.entries[S.entries.length-1];
+  if(last){
+    if(time<last.time-0.5) clearQueue();                 // loop / jump back
+    else if(time-last.time<0.002) return;                // duplicate frame
+  }
+  const prev=S.entries[S.entries.length-1]||null;
+  if(prev && !synthetic && !prev.synthetic){
+    const dt=time-prev.time;
+    if(dt>0.005 && dt<0.25){
+      S.intervals.push(dt);
+      if(S.intervals.length>30) S.intervals.shift();
+      const sorted=[...S.intervals].sort((a,b)=>a-b);
+      S.frameInterval=sorted[Math.floor(sorted.length/2)];
+    }
+  }
+  const frameObj=acquire(framePool);
+  if(!frameObj) return;
+  try{
+    gl.bindTexture(gl.TEXTURE_2D,frameObj.tex);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL,true);
+    gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,S.procW,S.procH,0,gl.RGBA,gl.UNSIGNED_BYTE,source);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL,false);
+  }catch(err){
+    frameObj.inUse=false;
+    showError("The GPU couldn't read this video's pixels. For a URL, the server must send CORS headers; for a local file, try converting it to MP4 (H.264) or WebM.");
+    pausePlayback();
+    return;
+  }
+  const entry={time, frame:frameObj, flow:null, cut:false, synthetic:!!synthetic};
+  entry.cut = prev ? detectCut(source) : (detectCut(source), false);
+  if(prev && !entry.cut) computeFlow(prev,entry);
+  S.entries.push(entry);
+  while(S.entries.length>7) releaseEntry(S.entries.shift());
+}
+</script>
+<script>
+"use strict";
+/* ---------------- 24 fps test pattern ----------------
+   Drawn on a canvas, quantized to exactly 24 fps, and fed through the
+   same interpolation pipeline as a real file. */
+const testCanvas=document.createElement("canvas"); testCanvas.width=TEST_W; testCanvas.height=TEST_H;
+const tc=testCanvas.getContext("2d");
+if(!CanvasRenderingContext2D.prototype.roundRect){
+  CanvasRenderingContext2D.prototype.roundRect=function(x,y,w,h){ this.rect(x,y,w,h); return this; };
+}
+function drawTestFrame(idx){
+  const frame=idx%(TEST_FPS*TEST_LEN), s=frame/TEST_FPS, W=TEST_W, H=TEST_H;
+  const sky=tc.createLinearGradient(0,0,0,H);
+  sky.addColorStop(0,"#7ec8f7"); sky.addColorStop(0.55,"#cfeefb"); sky.addColorStop(1,"#fdf3d8");
+  tc.fillStyle=sky; tc.fillRect(0,0,W,H);
+  // sun
+  tc.fillStyle="#ffd93b"; tc.beginPath(); tc.arc(810,92,42,0,Math.PI*2); tc.fill();
+  tc.fillStyle="rgba(255,217,59,.35)"; tc.beginPath(); tc.arc(810,92,62,0,Math.PI*2); tc.fill();
+  // clouds drifting
+  tc.fillStyle="rgba(255,255,255,.92)";
+  for(let i=0;i<4;i++){
+    const cx=((i*300+140 - s*26)%(W+240)+W+240)%(W+240)-120, cy=58+i*34;
+    tc.beginPath(); tc.ellipse(cx,cy,58,19,0,0,Math.PI*2); tc.ellipse(cx+38,cy+5,42,15,0,0,Math.PI*2); tc.fill();
+  }
+  // far hills (slow pan)
+  tc.fillStyle="#5da86e"; tc.beginPath(); tc.moveTo(0,H);
+  for(let x=0;x<=W;x+=8) tc.lineTo(x, 300 - Math.sin((x+s*45)*0.008)*46 - Math.sin((x+s*45)*0.021)*16);
+  tc.lineTo(W,H); tc.closePath(); tc.fill();
+  // near hills (faster pan)
+  tc.fillStyle="#2f7d4f"; tc.beginPath(); tc.moveTo(0,H);
+  for(let x=0;x<=W;x+=8) tc.lineTo(x, 392 - Math.sin((x+s*110)*0.011+2)*34 - Math.sin((x+s*110)*0.03)*10);
+  tc.lineTo(W,H); tc.closePath(); tc.fill();
+  // ground + road
+  tc.fillStyle="#256b42"; tc.fillRect(0,452,W,H-452);
+  tc.fillStyle="#3a3f47"; tc.fillRect(0,470,W,52);
+  tc.fillStyle="#f7d154";
+  const dashOff=(s*360)%90;
+  for(let x=-90;x<W+90;x+=90) tc.fillRect(x-dashOff,492,48,7);
+  // fence posts whipping past (fast, regular motion)
+  const postOff=(s*360)%120;
+  for(let x=-120;x<W+120;x+=120){
+    const px=x-postOff;
+    tc.fillStyle="#7a4a21"; tc.fillRect(px,398,11,76);
+    tc.fillStyle="#96602c"; tc.fillRect(px-3,398,17,10);
+  }
+  tc.fillStyle="rgba(122,74,33,.85)"; tc.fillRect(0,420,W,6); tc.fillRect(0,446,W,6);
+  // bouncing ball
+  const bx=150+((s*150)%660), bounce=Math.abs(Math.sin(s*Math.PI*1.6));
+  const by=452-190*bounce;
+  tc.fillStyle="rgba(0,0,0,.25)"; tc.beginPath(); tc.ellipse(bx,458,30-12*bounce,7,0,0,Math.PI*2); tc.fill();
+  const bg=tc.createRadialGradient(bx-12,by-14,6,bx,by,34);
+  bg.addColorStop(0,"#ffb3ab"); bg.addColorStop(0.45,"#f43f3f"); bg.addColorStop(1,"#b91c1c");
+  tc.fillStyle=bg; tc.beginPath(); tc.arc(bx,by,32,0,Math.PI*2); tc.fill();
+  tc.fillStyle="rgba(255,255,255,.85)"; tc.beginPath(); tc.arc(bx-11,by-13,8,0,Math.PI*2); tc.fill();
+  // rotating star
+  tc.save(); tc.translate(770,300); tc.rotate(s*Math.PI*0.9);
+  tc.fillStyle="#8b5cf6"; tc.beginPath();
+  for(let i=0;i<10;i++){
+    const r=i%2?26:58, a=i*Math.PI/5-Math.PI/2;
+    const px=Math.cos(a)*r, py=Math.sin(a)*r;
+    i?tc.lineTo(px,py):tc.moveTo(px,py);
+  }
+  tc.closePath(); tc.fill(); tc.restore();
+  // pendulum
+  const pa=Math.sin(s*Math.PI*1.1)*0.85;
+  const px2=480+Math.sin(pa)*170, py2=120+Math.cos(pa)*170;
+  tc.strokeStyle="#334155"; tc.lineWidth=4; tc.beginPath(); tc.moveTo(480,40); tc.lineTo(px2,py2); tc.stroke();
+  tc.fillStyle="#0ea5b7"; tc.beginPath(); tc.arc(px2,py2,26,0,Math.PI*2); tc.fill();
+  tc.fillStyle="rgba(255,255,255,.8)"; tc.beginPath(); tc.arc(px2-8,py2-9,7,0,Math.PI*2); tc.fill();
+  // labels
+  tc.fillStyle="rgba(8,15,26,.78)";
+  tc.beginPath(); tc.roundRect(22,20,352,86,12); tc.fill();
+  tc.fillStyle="#ffb224"; tc.font="800 40px system-ui, sans-serif";
+  tc.fillText("24 FPS SOURCE",40,66);
+  tc.fillStyle="#e8eef7"; tc.font="600 21px ui-monospace, monospace";
+  tc.fillText("FRAME "+String(frame).padStart(3,"0")+"  ·  "+s.toFixed(2)+"s",40,96);
+  tc.fillStyle="rgba(8,15,26,.55)"; tc.font="600 17px system-ui, sans-serif";
+  tc.fillText("Watch the posts, ball and star — smooth output means interpolation is working.",22,H-14);
+}
+
+/* ---------------- Audio delay for lip-sync ---------------- */
+let audioCtx=null, delayNode=null, gainNode=null, audioGraphOk=false;
+function setupAudio(){
+  if(audioGraphOk || S.mode!=="video") return;
+  try{
+    const AC=window.AudioContext||window.webkitAudioContext;
+    if(!AC) return;
+    audioCtx=new AC();
+    const src=audioCtx.createMediaElementSource(video);
+    delayNode=audioCtx.createDelay(1.0);
+    gainNode=audioCtx.createGain();
+    src.connect(delayNode); delayNode.connect(gainNode); gainNode.connect(audioCtx.destination);
+    audioGraphOk=true;
+    applyVolume(); updateAudioDelay();
+  }catch(err){ audioGraphOk=false; /* fall back to native volume, no delay */ }
+}
+function updateAudioDelay(){
+  if(audioGraphOk && delayNode)
+    delayNode.delayTime.setTargetAtTime(clamp(S.delayCur/Math.max(S.rate,0.1),0,0.95), audioCtx.currentTime, 0.05);
+}
+function applyVolume(){
+  const v=S.muted?0:S.volume;
+  if(audioGraphOk && gainNode) gainNode.gain.setTargetAtTime(v,audioCtx.currentTime,0.02);
+  else { video.volume=clamp(v,0,1); }
+  $("volIcon").style.display=(S.muted||S.volume===0)?"none":"";
+  $("muteIcon").style.display=(S.muted||S.volume===0)?"":"none";
+  const vol=$("volume"); vol.value=Math.round(S.volume*100);
+  vol.style.setProperty("--fill",(S.volume*100)+"%");
+}
+
+/* ---------------- Playback control ---------------- */
+function currentTime(){
+  if(S.mode==="test") return S.testAbs%TEST_LEN;
+  if(S.mode==="video") return video.currentTime||0;
+  return 0;
+}
+function presentationTime(){
+  const now = S.mode==="test" ? S.testAbs : (video.currentTime||0);
+  let p = now - S.delayCur;
+  if(S.playing && S.targetFps>0) p=Math.floor(p*S.targetFps)/S.targetFps;
+  return p;
+}
+function setPlayingUI(){
+  $("playIcon").style.display=S.playing?"none":"";
+  $("pauseIcon").style.display=S.playing?"":"none";
+}
+function playPlayback(){
+  if(S.mode==="none"){ $("fileInput").click(); return; }
+  clearError();
+  S.outFrames=0; S.outWindowStart=performance.now(); S.lastP=null;
+  if(S.mode==="video"){
+    setupAudio();
+    if(audioCtx && audioCtx.state==="suspended") audioCtx.resume();
+    if(video.ended) video.currentTime=0;
+    const pr=video.play();
+    if(pr) pr.catch(()=>{});
+  }else{
+    S.playing=true; setPlayingUI();
+  }
+}
+function pausePlayback(){
+  if(S.mode==="video") video.pause();
+  S.playing=false; setPlayingUI();
+}
+function togglePlay(){ S.playing?pausePlayback():playPlayback(); }
+
+function seekTo(t){
+  if(S.mode==="video" && S.duration>0){
+    clearQueue();
+    video.currentTime=clamp(t,0,Math.max(0,S.duration-0.05));
+  }else if(S.mode==="test"){
+    const target=clamp(t,0,TEST_LEN-0.001);
+    clearQueue();
+    S.testAbs=target;
+    S.testNextIdx=Math.ceil(target*TEST_FPS);
+    if(!S.playing){
+      const idx=Math.floor(target*TEST_FPS);
+      drawTestFrame(idx); captureFrame(testCanvas,idx/TEST_FPS,true);
+      S.testNextIdx=idx+1;
+    }
+  }
+  updateSeekUI(true);
+}
+
+/* ---------------- Source loading ---------------- */
+function setSourceDims(w,h){
+  S.sourceW=w; S.sourceH=h;
+  stage.style.aspectRatio=w+" / "+h;
+  computeProcSize(); allocPools(); clearQueue();
+}
+function resetEstimates(){ S.intervals=[]; S.frameInterval=S.mode==="test"?1/TEST_FPS:1/30; }
+function showNowPlaying(html){
+  const el=$("nowPlaying"); el.innerHTML=html; el.hidden=!html;
+}
+function loadFile(file){
+  if(!file) return;
+  clearError(); resetEstimates();
+  S.mode="video"; S.fileName=file.name;
+  if(S.blobUrl) URL.revokeObjectURL(S.blobUrl);
+  S.blobUrl=URL.createObjectURL(file);
+  video.removeAttribute("crossorigin");
+  video.loop=$("loopToggle").checked;
+  video.src=S.blobUrl;
+  overlay.hidden=true;
+  showNowPlaying("Now playing <b></b>");
+  $("nowPlaying").querySelector("b").textContent=file.name;
+  playPlayback();
+}
+function loadUrl(url){
+  clearError(); resetEstimates();
+  S.mode="video"; S.fileName=url;
+  if(S.blobUrl){ URL.revokeObjectURL(S.blobUrl); S.blobUrl=null; }
+  video.crossOrigin="anonymous";
+  video.loop=$("loopToggle").checked;
+  video.src=url;
+  overlay.hidden=true;
+  showNowPlaying("Now playing <b></b>");
+  $("nowPlaying").querySelector("b").textContent=url;
+  playPlayback();
+}
+function startTest(){
+  clearError();
+  video.pause();
+  S.mode="test"; S.fileName="24 fps test pattern"; S.duration=TEST_LEN;
+  resetEstimates();
+  setSourceDims(TEST_W,TEST_H);
+  S.testAbs=0; S.testNextIdx=0; S.playing=true;
+  S.outFrames=0; S.outFps=0; S.outWindowStart=performance.now(); S.lastP=null;
+  overlay.hidden=true;
+  showNowPlaying("Now playing <b>built-in 24 fps test pattern</b> — generated locally, interpolated live. Try Compare → Split.");
+  setPlayingUI(); updateSeekUI(true);
+}
+</script>
+<script>
+"use strict";
+/* ---------------- Render loop ---------------- */
+let lastTs=performance.now(), lastStats=0, lastSeekUi=0, lastVideoTime=0, splitUiKey="";
+function resizeCanvas(){
+  const dpr=Math.min(window.devicePixelRatio||1,2);
+  const w=Math.max(2,Math.round(stage.clientWidth*dpr));
+  const h=Math.max(2,Math.round(stage.clientHeight*dpr));
+  if(canvas.width!==w||canvas.height!==h){ canvas.width=w; canvas.height=h; }
+}
+function computeImgRect(){
+  const sw=stage.clientWidth, sh=stage.clientHeight, ar=S.sourceW/S.sourceH;
+  let w=sw, h=sw/ar;
+  if(h>sh){ h=sh; w=sh*ar; }
+  S.imgRect={x:(sw-w)/2, y:(sh-h)/2, w, h};
+}
+function updateSplitUI(){
+  if(S.compare!=="split") return;
+  const r=S.imgRect;
+  const key=[r.x,r.y,r.w,S.split].map(v=>Math.round(v*10)).join(",");
+  if(key===splitUiKey) return;
+  splitUiKey=key;
+  $("splitHandle").style.left=(r.x+S.split*r.w)+"px";
+  $("splitHandle").style.top=r.y+"px";
+  $("splitHandle").style.height=r.h+"px";
+  const ll=$("splitLabelL"), lr=$("splitLabelR");
+  ll.style.left=(r.x+12)+"px"; ll.style.top=(r.y+12)+"px";
+  lr.style.left=(r.x+r.w-12)+"px"; lr.style.top=(r.y+12)+"px";
+  lr.style.transform="translateX(-100%)";
+}
+const hasRVFC = typeof video.requestVideoFrameCallback==="function";
+let lastPollFrames=-1, lastPollTime=-1;
+function pollVideoFrame(){
+  if(hasRVFC || S.mode!=="video" || video.paused || video.readyState<2) return;
+  let changed=false;
+  if(video.getVideoPlaybackQuality){
+    const n=video.getVideoPlaybackQuality().totalVideoFrames;
+    changed = n!==lastPollFrames; lastPollFrames=n;
+  }else{
+    changed = Math.abs(video.currentTime-lastPollTime) > S.frameInterval*0.6;
+  }
+  if(changed){ lastPollTime=video.currentTime; captureFrame(video,video.currentTime,false); }
+}
+function renderFrame(ts){
+  requestAnimationFrame(renderFrame);
+  const dt=clamp((ts-lastTs)/1000,0,0.1); lastTs=ts;
+  resizeCanvas(); computeImgRect(); updateSplitUI();
+
+  if(S.mode==="test" && S.playing){
+    S.testAbs+=dt*S.rate;
+    let guard=0;
+    while(S.testNextIdx/TEST_FPS<=S.testAbs && guard++<6){
+      drawTestFrame(S.testNextIdx);
+      captureFrame(testCanvas,S.testNextIdx/TEST_FPS,false);
+      S.testNextIdx++;
+    }
+    if(S.testNextIdx/TEST_FPS<=S.testAbs)   // fell behind (tab switch): resync
+      S.testNextIdx=Math.max(0,Math.floor(S.testAbs*TEST_FPS)-1);
+  }
+  pollVideoFrame();
+
+  if(S.mode==="video"){
+    if(video.currentTime<lastVideoTime-1 && !S.seeking) clearQueue();  // loop jump
+    lastVideoTime=video.currentTime;
+  }
+  if(S.playing){
+    const targetDelay=1.5*S.frameInterval;
+    S.delayCur+=(targetDelay-S.delayCur)*Math.min(1,dt*3);
+  }
+  const nowMs=performance.now();
+  if(nowMs-S.outWindowStart>=500){
+    const elapsed=nowMs-S.outWindowStart;
+    if(!S.playing) S.outFps=0;
+    else if(elapsed<1500) S.outFps=Math.round(S.outFrames*1000/elapsed);
+    /* elapsed >= 1500ms means rendering was paused (tab switch): keep last reading */
+    S.outFrames=0; S.outWindowStart=nowMs;
+  }
+
+  if(S.glOk){
+    gl.viewport(0,0,canvas.width,canvas.height);
+    gl.clearColor(0.02,0.03,0.04,1); gl.clear(gl.COLOR_BUFFER_BIT);
+    const P=presentationTime();
+    if(S.playing && P!==S.lastP){ S.outFrames++; S.lastP=P; }
+    while(S.entries.length>2 && S.entries[1].time<=P) releaseEntry(S.entries.shift());
+    let prev=null,curr=null,t=0,single=false;
+    const es=S.entries;
+    if(es.length===1){ prev=es[0]; single=true; }
+    else if(es.length>1){
+      if(S.mode==="video" && video.ended){ prev=es[es.length-1]; single=true; }
+      else if(P<=es[0].time){ prev=es[0]; single=true; }
+      else if(P>=es[es.length-1].time){ prev=es[es.length-1]; single=true; }
+      else{
+        for(let i=0;i<es.length-1;i++){
+          if(P>=es[i].time && P<es[i+1].time){
+            prev=es[i]; curr=es[i+1];
+            t=clamp((P-prev.time)/Math.max(curr.time-prev.time,0.001),0,1);
+            break;
+          }
+        }
+        if(!prev){ prev=es[es.length-1]; single=true; }
+      }
+    }
+    if(prev){
+      const dpr=canvas.width/Math.max(stage.clientWidth,1), r=S.imgRect;
+      gl.viewport(Math.round(r.x*dpr), Math.round(canvas.height-(r.y+r.h)*dpr),
+                  Math.round(r.w*dpr), Math.round(r.h*dpr));
+      gl.useProgram(progWarp);
+      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D,prev.frame.tex);
+      gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D,(curr||prev).frame.tex);
+      gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D,(curr&&curr.flow)?curr.flow.tex:rawFlowTex);
+      gl.uniform1i(U(progWarp,"uPrev"),0);
+      gl.uniform1i(U(progWarp,"uCurr"),1);
+      gl.uniform1i(U(progWarp,"uFlow"),2);
+      gl.uniform2f(U(progWarp,"uTexel"),1/S.procW,1/S.procH);
+      gl.uniform1f(U(progWarp,"uRadius"),S.radius);
+      gl.uniform1f(U(progWarp,"uT"),t);
+      gl.uniform1f(U(progWarp,"uStrength"),S.strength);
+      gl.uniform1f(U(progWarp,"uSplit"),S.split);
+      gl.uniform1i(U(progWarp,"uMode"), single?3 : S.compare==="original"?1 : S.compare==="split"?2 : 0);
+      gl.uniform1i(U(progWarp,"uInterp"),S.interp?1:0);
+      gl.uniform1i(U(progWarp,"uCut"),(curr&&curr.cut)?1:0);
+      gl.uniform1i(U(progWarp,"uHasFlow"),(curr&&curr.flow)?1:0);
+      gl.drawArrays(gl.TRIANGLES,0,3);
+    }
+  }
+  if(nowMs-lastSeekUi>100){ lastSeekUi=nowMs; updateSeekUI(false); }
+  if(nowMs-lastStats>250){ lastStats=nowMs; updateStats(); updateAudioDelay(); }
+}
+
+/* ---------------- UI helpers ---------------- */
+function fmtTime(sec){
+  if(!isFinite(sec)||sec<0) sec=0;
+  sec=Math.floor(sec);
+  const h=Math.floor(sec/3600), m=Math.floor(sec%3600/60), s=sec%60;
+  return (h?h+":"+String(m).padStart(2,"0"):m)+":"+String(s).padStart(2,"0");
+}
+let scrubbing=false;
+function updateSeekUI(force){
+  const dur=S.mode==="test"?TEST_LEN:S.duration;
+  $("timeNow").textContent=fmtTime(currentTime());
+  $("timeDur").textContent=fmtTime(dur);
+  if(!scrubbing||force){
+    const frac=dur>0?clamp(currentTime()/dur,0,1):0;
+    const seek=$("seek");
+    seek.value=Math.round(frac*1000);
+    seek.style.setProperty("--fill",(frac*100)+"%");
+  }
+}
+function setChip(id,html,live){
+  const el=$(id); el.innerHTML=html;
+  if(live!==undefined) el.classList.toggle("live",!!live);
+}
+function updateStats(){
+  let src="—";
+  if(S.mode==="test") src="24.0 fps";
+  else if(S.mode==="video" && S.intervals.length>=3) src=(1/S.frameInterval).toFixed(1)+" fps";
+  else if(S.mode==="video") src="measuring…";
+  setChip("chipSource",'<span class="dot"></span>Source <b>'+src+"</b>",S.playing&&S.mode!=="none");
+  setChip("chipOutput",'<span class="dot"></span>Output <b>'+(S.playing?(S.outFps>0?S.outFps+" fps":"measuring…"):"—")+"</b>",
+          S.playing&&S.outFps>0);
+  setChip("chipProc","Processing <b>"+(S.mode==="none"?"—":S.procW+"×"+S.procH)+"</b>");
+  setChip("chipDelay","Buffer delay <b>"+(S.mode==="none"?"—":Math.round(S.delayCur*1000)+" ms")+"</b>");
+}
+function smoothLabel(){
+  $("splitLabelR").textContent="SMOOTH"+(S.targetFps?" "+S.targetFps:"");
+}
+
+/* ---------------- Video element events ---------------- */
+if(hasRVFC){
+  const onFrame=(now,meta)=>{
+    video.requestVideoFrameCallback(onFrame);
+    if(S.mode!=="video"||video.readyState<2) return;
+    if(video.paused && S.entries.length>0) return;
+    captureFrame(video,meta.mediaTime,false);
+  };
+  video.requestVideoFrameCallback(onFrame);
+}
+video.addEventListener("loadedmetadata",()=>{
+  if(S.mode!=="video") return;
+  S.duration=isFinite(video.duration)?video.duration:0;
+  if(video.videoWidth>0) setSourceDims(video.videoWidth,video.videoHeight);
+  updateSeekUI(true);
+});
+video.addEventListener("durationchange",()=>{
+  if(S.mode==="video"&&isFinite(video.duration)) S.duration=video.duration;
+});
+video.addEventListener("canplay",()=>{
+  if(S.mode==="video"&&video.paused&&S.entries.length===0&&video.readyState>=2)
+    captureFrame(video,video.currentTime,true);
+});
+video.addEventListener("play",()=>{ if(S.mode==="video"){ S.playing=true; setPlayingUI(); } });
+video.addEventListener("pause",()=>{ if(S.mode==="video"){ S.playing=false; setPlayingUI(); } });
+video.addEventListener("ended",()=>{ S.playing=false; setPlayingUI(); });
+video.addEventListener("seeking",()=>{ S.seeking=true; clearQueue(); });
+video.addEventListener("seeked",()=>{
+  S.seeking=false;
+  if(S.mode==="video"&&video.readyState>=2&&video.videoWidth>0){
+    if(S.entries.length===0) captureFrame(video,video.currentTime,true);
+  }
+  updateSeekUI(true);
+});
+video.addEventListener("error",()=>{
+  if(S.mode!=="video"||!video.src) return;
+  S.playing=false; setPlayingUI();
+  overlay.hidden=false;
+  $("overlayTitle").textContent="That file couldn't be played";
+  showError("Your browser couldn't decode this video. MP4 (H.264) and WebM work best; some MKV/HEVC files are unsupported — converting to MP4/H.264 fixes it. For a URL, the server also needs CORS headers.");
+});
+
+/* ---------------- Controls wiring ---------------- */
+$("playBtn").addEventListener("click",togglePlay);
+$("openBtn").addEventListener("click",()=>$("fileInput").click());
+$("openBtn2").addEventListener("click",()=>$("fileInput").click());
+$("testBtn").addEventListener("click",startTest);
+$("testBtn2").addEventListener("click",startTest);
+$("fileInput").addEventListener("change",e=>{
+  if(e.target.files&&e.target.files[0]) loadFile(e.target.files[0]);
+  e.target.value="";
+});
+$("urlForm").addEventListener("submit",e=>{
+  e.preventDefault();
+  const url=$("urlInput").value.trim();
+  if(!/^https?:\/\//i.test(url)){ showError("Paste a direct http(s) link to a video file, e.g. https://example.com/clip.mp4"); return; }
+  loadUrl(url);
+});
+const seekEl=$("seek");
+seekEl.addEventListener("pointerdown",()=>{ scrubbing=true; });
+window.addEventListener("pointerup",()=>{ scrubbing=false; });
+seekEl.addEventListener("input",()=>{
+  const dur=S.mode==="test"?TEST_LEN:S.duration;
+  seekEl.style.setProperty("--fill",(seekEl.value/10)+"%");
+  if(dur>0) seekTo(seekEl.value/1000*dur);
+});
+$("volume").addEventListener("input",e=>{
+  S.volume=e.target.value/100;
+  if(S.volume>0) S.muted=false;
+  applyVolume();
+});
+$("muteBtn").addEventListener("click",()=>{ S.muted=!S.muted; applyVolume(); });
+$("speedSel").addEventListener("change",e=>{
+  S.rate=parseFloat(e.target.value);
+  video.playbackRate=S.rate;
+  updateAudioDelay();
+});
+$("fsBtn").addEventListener("click",()=>{
+  if(document.fullscreenElement) document.exitFullscreen();
+  else $("playerCard").requestFullscreen().catch(()=>{});
+});
+$("interpToggle").addEventListener("change",e=>{ S.interp=e.target.checked; });
+$("strength").addEventListener("input",e=>{
+  S.strength=e.target.value/100;
+  $("strengthVal").textContent=e.target.value+"%";
+  e.target.style.setProperty("--fill",e.target.value+"%");
+});
+$("targetSel").addEventListener("change",e=>{
+  S.targetFps=parseInt(e.target.value,10); smoothLabel();
+});
+$("qualitySel").addEventListener("change",e=>{
+  S.quality=e.target.value;
+  clearQueue(); computeProcSize(); allocPools();
+  if(S.mode==="video"&&video.readyState>=2&&video.videoWidth>0)
+    captureFrame(video,video.currentTime,true);
+  else if(S.mode==="test"){
+    if(S.playing) S.testNextIdx=Math.max(0,Math.floor(S.testAbs*TEST_FPS)-1);
+    else{ const idx=Math.floor(S.testAbs*TEST_FPS); drawTestFrame(idx); captureFrame(testCanvas,idx/TEST_FPS,true); S.testNextIdx=idx+1; }
+  }
+  updateStats();
+});
+$("compareSel").addEventListener("change",e=>{
+  S.compare=e.target.value;
+  stage.classList.toggle("split-on",S.compare==="split");
+  $("splitSetting").hidden=S.compare!=="split";
+  splitUiKey=""; smoothLabel();
+});
+$("splitRange").addEventListener("input",e=>{
+  S.split=e.target.value/100;
+  e.target.style.setProperty("--fill",e.target.value+"%");
+});
+$("loopToggle").addEventListener("change",e=>{ video.loop=e.target.checked; });
+
+/* Stage click = play/pause; drag = move split divider. */
+let splitDragging=false;
+stage.addEventListener("pointerdown",e=>{
+  if(S.compare==="split"&&overlay.hidden){
+    splitDragging=true; stage.setPointerCapture(e.pointerId); moveSplit(e);
+  }
+});
+stage.addEventListener("pointermove",e=>{ if(splitDragging) moveSplit(e); });
+stage.addEventListener("pointerup",()=>{ splitDragging=false; });
+function moveSplit(e){
+  const rect=stage.getBoundingClientRect(), r=S.imgRect;
+  S.split=clamp((e.clientX-rect.left-r.x)/Math.max(r.w,1),0.05,0.95);
+  const sr=$("splitRange"); sr.value=Math.round(S.split*100);
+  sr.style.setProperty("--fill",(S.split*100)+"%");
+}
+stage.addEventListener("click",e=>{
+  if(overlay.hidden&&S.compare!=="split"&&S.mode!=="none") togglePlay();
+});
+overlay.addEventListener("click",e=>e.stopPropagation());
+
+/* Drag & drop + paste */
+let dragDepth=0;
+window.addEventListener("dragenter",e=>{
+  e.preventDefault(); dragDepth++;
+  overlay.hidden=false; overlay.classList.add("dragging");
+  $("overlayTitle").textContent="Drop to play this video";
+});
+window.addEventListener("dragover",e=>e.preventDefault());
+window.addEventListener("dragleave",e=>{
+  dragDepth=Math.max(0,dragDepth-1);
+  if(dragDepth===0){
+    overlay.classList.remove("dragging");
+    if(S.mode!=="none") overlay.hidden=true;
+    else $("overlayTitle").textContent="Drop a video here";
+  }
+});
+window.addEventListener("drop",e=>{
+  e.preventDefault(); dragDepth=0; overlay.classList.remove("dragging");
+  const file=e.dataTransfer&&e.dataTransfer.files&&e.dataTransfer.files[0];
+  if(file) loadFile(file);
+  else if(S.mode!=="none") overlay.hidden=true;
+});
+window.addEventListener("paste",e=>{
+  const items=e.clipboardData&&e.clipboardData.files;
+  if(items&&items[0]&&items[0].type.startsWith("video/")) loadFile(items[0]);
+});
+
+/* Keyboard */
+window.addEventListener("keydown",e=>{
+  const tag=(e.target&&e.target.tagName)||"";
+  if(tag==="INPUT"||tag==="SELECT"||tag==="TEXTAREA") return;
+  if(e.code==="Space"){ e.preventDefault(); togglePlay(); }
+  else if(e.key==="ArrowRight"){ e.preventDefault(); seekTo(currentTime()+5); }
+  else if(e.key==="ArrowLeft"){ e.preventDefault(); seekTo(currentTime()-5); }
+  else if(e.key==="i"||e.key==="I"){
+    S.interp=!S.interp; $("interpToggle").checked=S.interp;
+  }
+  else if(e.key==="f"||e.key==="F") $("fsBtn").click();
+  else if(e.key==="m"||e.key==="M"){ S.muted=!S.muted; applyVolume(); }
+});
+
+/* Save this page as a single offline HTML file */
+function downloadPage(){
+  const html="<!doctype html>\n"+document.documentElement.outerHTML;
+  const a=document.createElement("a");
+  a.href=URL.createObjectURL(new Blob([html],{type:"text/html"}));
+  a.download="60fps-video-player.html";
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(()=>URL.revokeObjectURL(a.href),4000);
+}
+$("downloadBtn").addEventListener("click",downloadPage);
+$("downloadBtn2").addEventListener("click",downloadPage);
+
+/* ---------------- Init ---------------- */
+(function init(){
+  $("strength").style.setProperty("--fill","100%");
+  $("splitRange").style.setProperty("--fill","50%");
+  applyVolume(); updateSeekUI(true); updateStats(); smoothLabel();
+  if(!gl){
+    showError("WebGL2 isn't available in this browser, so motion interpolation can't run. Try a recent Chrome, Edge, Firefox or Safari with hardware acceleration enabled.");
+    $("overlayText").textContent="This player needs WebGL2 for GPU motion interpolation, and your browser didn't provide it. Try a recent Chrome or Edge.";
+    return;
+  }
+  try{
+    progFlow=compileProgram(FLOW_FRAG);
+    progSmooth=compileProgram(SMOOTH_FRAG);
+    progWarp=compileProgram(WARP_FRAG);
+    fbo=gl.createFramebuffer();
+    gl.bindVertexArray(gl.createVertexArray());
+    gl.disable(gl.DEPTH_TEST); gl.disable(gl.BLEND);
+    S.glOk=true;
+    computeProcSize(); allocPools();
+    const dbg=gl.getExtension("WEBGL_debug_renderer_info");
+    let gpu=dbg?gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL):gl.getParameter(gl.RENDERER);
+    gpu=String(gpu||"WebGL2").replace(/\s+/g," ").trim();
+    let gpuShort=gpu;
+    const angle=gpu.match(/^ANGLE \(([^,]+),\s*([^,()]+)/);
+    if(angle) gpuShort=angle[2].trim();
+    if(/swiftshader/i.test(gpu)) gpuShort="SwiftShader (software)";
+    if(gpuShort.length>42) gpuShort=gpuShort.slice(0,42).trim()+"…";
+    const chip=$("chipGpu");
+    chip.innerHTML="GPU <b></b>"; chip.querySelector("b").textContent=gpuShort;
+    chip.title=gpu;
+  }catch(err){
+    S.glOk=false;
+    showError("The interpolation shaders couldn't start on this GPU ("+err.message+"). Try updating your browser or enabling hardware acceleration.");
+  }
+  canvas.addEventListener("webglcontextlost",e=>{
+    e.preventDefault(); S.glOk=false;
+    showError("The GPU context was lost (driver reset or too many WebGL pages open). Reload the page to restart the player.");
+  });
+  if(window.ResizeObserver) new ResizeObserver(()=>{ resizeCanvas(); computeImgRect(); splitUiKey=""; }).observe(stage);
+  requestAnimationFrame(renderFrame);
+})();
+</script>
+</body>
+</html>
