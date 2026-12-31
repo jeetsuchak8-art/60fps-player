@@ -3,6 +3,9 @@
 # (GPL-3.0, created by Omar Altamimi — https://github.com/tamtom/phonedive)
 # for personal sideload signing (e.g. FlareStore with your own certificate).
 # Attribution/About screen in the app is kept intact; source is upstream.
+# Retry trigger: run 1 on 2026-12-31 never acquired a hosted xcode-27
+# runner (GitHub macOS capacity shortage; job cancelled with 0 steps),
+# so no build step ran. This comment-only change re-triggers the build.
 set -euo pipefail
 
 UPSTREAM_REPO="https://github.com/tamtom/phonedive.git"
@@ -178,3 +181,4 @@ else
 fi
 
 echo "DONE"
+
