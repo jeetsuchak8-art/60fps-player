@@ -6,6 +6,9 @@
 # Retry trigger: run 1 on 2026-12-31 never acquired a hosted xcode-27
 # runner (GitHub macOS capacity shortage; job cancelled with 0 steps),
 # so no build step ran. This comment-only change re-triggers the build.
+# Off-peak retry 2027-01-01: runs 1 and 2 on 2026-12-31 both failed
+# before starting (no Xcode 27 hosted runner assigned, 0 steps).
+# Comment-only change to re-trigger in GitHub's off-peak window.
 set -euo pipefail
 
 UPSTREAM_REPO="https://github.com/tamtom/phonedive.git"
